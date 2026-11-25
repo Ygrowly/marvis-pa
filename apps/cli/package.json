@@ -9,5 +9,8 @@
   "scripts": {
     "dev": "tsx src/bin.ts",
     "test": "vitest run"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15"
   }
 }
