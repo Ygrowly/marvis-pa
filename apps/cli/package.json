@@ -1,0 +1,13 @@
+{
+  "name": "@marvis/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "marvis": "./src/bin.ts"
+  },
+  "scripts": {
+    "dev": "tsx src/bin.ts",
+    "test": "vitest run"
+  }
+}
