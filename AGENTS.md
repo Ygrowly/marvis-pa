@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > 跨工具（Claude Code / Codex / Cursor）的仓库约定，单一源。Claude 的补充规则放 `CLAUDE.md` 并 `@AGENTS.md` 导入。
-> 现状：文档对齐阶段，尚无代码；M0 起进入实现。
+> 现状：M0 骨架进行中（workspace / gateway / CLI / dsh SDK 桥接已跑通）；文档对齐已完成。
 
 ## 语言
 
