@@ -1,0 +1,40 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# env / secrets
+.env
+.env.*
+!.env.example
+
+# local data (dev); Docker production volume is E:\marvis-data
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+backups/
+
+# logs / temp
+*.log
+.logs/
+tmp/
+.tmp/
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+!.vscode/extensions.json
+
+# tooling / agent local
+.turbo/
+.cache/
+.claude/settings.local.json

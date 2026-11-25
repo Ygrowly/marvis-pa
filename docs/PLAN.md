@@ -9,14 +9,15 @@
 
 | 里程碑 | 内容 | 预估 | 验收（可演示、可测） |
 |---|---|---|---|
-| **M0** 骨架 | TS 工程 + LLM 抽象 + JSONL 会话 + SQLite + CLI 最小对话 | ~2 周 | 崩溃可恢复；换模型不改业务代码 |
-| **M1** 统一入口 | CLI 完整化 + Docker + AWS 部署 + CI/CD | ~3 周 | `git push` 自动上线；云端服务可对话 |
+| **M0** 骨架 | TS 工程 + LLM 抽象 + JSONL 会话 + SQLite + Hono gateway 骨架 + CLI 最小对话 | ~2 周 | 崩溃可恢复；换模型不改业务代码；CLI 经 gateway 流式对话 |
+| **M1** 统一入口 | CLI + Web + 本地 Docker + CI/CD（Hono BFF） | ~3 周 | 本地一键启动；CLI/Web 可对话；远程（Tailscale/Caddy）可用 |
+| **M1.5** 上云（可选） | Lightsail + Caddy + Turso + PWA / 远程访问 | ~1 周 | 手机可用；一条命令部署云端 |
 | **M2** 记忆层 v1 | 四类记忆 + 提取钩子 + 注入策略 + 命中率评测 | ~5 周（重投） | 记忆命中率 4 周数据；首轮 A/B 盲评 |
 | **M3** 主动性 v1 | 调度器 + 时机判断 + 采纳率 + 内容情报站日报 | ~3 周 | 推送采纳率有数；时机 badcase 记录 |
-| **M4** 评测面板 | §8 四项 + PA 两项指标 + 轨迹观测面板 | ~2 周 | 指标面板连续出数，简历数字从这来 |
-| v1.x | 交付域引擎（验证门禁，Go 写）+ Telegram/Web 入口 | 顺延 | 10-27 研究现成，不废 |
+| **M4** 评测面板 | §8 四项 + PA 两项指标 + 轨迹观测面板 + agent eval 全量 | ~2 周 | 指标面板连续出数，简历数字从这来 |
+| v1.x | 交付域引擎（验证门禁，Go 写）+ profile-serve（MCP 开放接口）+ IM/移动端入口（飞书/微信/自有 App） | 顺延 | 10-27 研究现成，不废 |
 
-关键路径：M0 → M1 → **M2（主讲点，重投）** → M3 → M4。M2 是最大的风险也是最值钱的资产，前面两个里程碑都要为它铺路（会话日志是提取的原料，云端部署是命中率统计的载体）。
+关键路径：M0 → M1 → **M2（主讲点，重投）** → M3 → M4；M1.5 上云可选，不阻塞主路径。M2 是最大的风险也是最值钱的资产，前面两个里程碑都要为它铺路（会话日志是提取的原料，gateway/CLI/Web 是命中率统计的载体）。
 
 ---
 
@@ -24,15 +25,16 @@
 
 **目标**：dsh 地基跑通 + 第一个自研插件上线 + 工程规范就位。不追求功能，追求「地基的形状对、源码读进去」。
 
-- [ ] **环境**：**Node 24+**（dsh 要求）+ pnpm；monorepo 结构 `plugins/*`（dsh 插件）+ `apps/*`（cli、gateway 客户端）+ `packages/*`（共享库）
+- [ ] **环境**：**Node 24+**（dsh 要求）+ pnpm；monorepo 结构 `plugins/*`（dsh 插件）+ `apps/*`（cli、web、gateway 客户端）+ `packages/*`（共享库）
 - [ ] TS 工程规范：tsc + vitest + biome（lint 规则从第一天就上——Lauren Tan：纠正固化为规则，不写文档）
-- [ ] **dsh 跑通**：`sdk-minimal` profile 起服务，CLI 连上对话；模型适配器接一个 provider（配置可换）
+- [ ] **dsh 跑通**：`sdk-minimal` profile 起服务，CLI 经 gateway 连上对话；模型适配器接一个 provider（配置可换）
+- [ ] **gateway 骨架**：Hono + `/api/v1/health` + `/api/v1/rpc` echo + SSE echo；CLI 通过 gateway 对话（localhost，无 auth）
 - [ ] **第一个自研插件** `plugin/budget-guard`：三重预算守卫（轮次/token/时间）+ 超限降级——挂 dsh 事件钩子实现，不碰内核
 - [ ] **会话日志消费**：读 dsh 仅追加事件日志，写一个 replay 小工具验证崩溃恢复（重放重建状态）
 - [ ] 工具权限三级标注落地：先注册 3 个工具（`memory_note`、`file_read`、`web_search`），L2/L3 走 dsh 审批策略
-- [ ] 测试：预算超限降级测试；会话重放测试
+- [ ] 测试：预算超限降级测试；会话重放测试；gateway 路由 / SSE echo 测试
 
-**验收**：① 对话中途 kill 进程，重放日志恢复上下文；② 配置文件换 provider，插件代码零改动；③ 预算超限时有降级行为而非死循环；④ `budget-guard` 以标准 `dsh-plugin` 形态可独立安装/卸载。
+**验收**：① 对话中途 kill 进程，重放日志恢复上下文；② 配置文件换 provider，插件代码零改动；③ 预算超限时有降级行为而非死循环；④ `budget-guard` 以标准 `dsh-plugin` 形态可独立安装/卸载；⑤ CLI 经 gateway 收到流式回显，断线可重连。
 
 **教材**（边做边读，≤30min/天）：dsh 官方仓库（58 个能力包挑核心的读：插件生命周期、会话日志、工具注册）→ 《深入浅出 DeepSeek Harness》官方连载（含 learning-coach 示例插件——正是我们 coach 族的跑例）→ Cordis 文档（`apply(ctx)`/可逆效果/事件总线）；Inno Agent 源码留作 M2 参照（`docs/RESEARCH.md` §2）。
 
@@ -40,55 +42,68 @@
 
 ## M1 · 统一入口（~3 周）
 
-**目标**：服务上云，随时随地能用；工程化链条一次到位。
+**目标**：本地一键启动，CLI + Web 都能用；工程化链条一次到位。
 
-- [ ] `gateway/api`：**Hono** 服务、会话管理、SSE 流式、token 鉴权；**推送通道抽象接口预留**（M3 飞书/微信的挂载点，只留接口不实现）
-- [ ] `cli` 接 gateway（本地直连与远程两种模式）
-- [ ] Dockerfile + docker-compose（服务 + Turso 客户端）
-- [ ] GitHub Actions：lint → test → build → 部署 AWS（Lightsail 起步）
-- [ ] 基础可观测：请求日志 + 健康检查 + 用量统计（tokens/成本每日汇总）
-- [ ] **备份导出**：Turso 全量每日打包回传本机 `data/backups/`（云优先下的可携带兜底：换云 = 恢复备份）
+- [ ] `gateway/api`：**Hono BFF**——会话索引、SSE、单用户鉴权（本地 loopback 无 auth / 远程密码 + Cookie）、静态 Web；**CLI/Web 唯一入口**
+- [ ] `cli`：chat / quick capture / today / evening；本地/远程同一 API；token 存 `~/.config/marvis/config.json`（0600）
+- [ ] `apps/web`：React + Vite SPA——登录（远程）、聊天、今日计划、周检入口；PWA 后补
+- [ ] Dockerfile + docker-compose（app + 可选 Caddy）；数据卷本地优先
+- [ ] GitHub Actions：lint → test → build → Docker build；云部署留到 M1.5
+- [ ] 基础可观测：pino 请求日志 + `/health` + 用量统计（tokens/成本每日汇总）
+- [ ] **备份**：SQLite + JSONL 每日打包到数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`），含恢复脚本；云上后再加 Turso 导出
+- [ ] 推送通道抽象接口预留（CLI/Web inbox；IM adapter v1.x）
 
-**验收**：① `git push` 后自动上线；② 手机热点网络下 CLI 远程模式可对话；③ 云实例重启后会话不丢（事件日志在卷里）。
+**验收**：① 本地 `docker compose up` 一键启动；② CLI 与 Web 都能对话、刷新/重连可续；③ 容器重启后会话不丢（事件日志在卷里）；④ Tailscale/Caddy 下手机可打开 Web；⑤ `git push` 后 CI 通过。
 
 **教材**：云原生 PDF 全链路（容器化/CI-CD/健康检查/配置外置四判断）、Goose（系统级 Agent 架构参考，读不抄）。
 
-**风险**：AWS 费用。对策：Lightsail 固定价起步，账单告警 5 美元。
+**风险**：本地 Docker/Windows 路径与卷权限。对策：数据卷固定 `E:\marvis-data`，容器内 `/data`；备份/恢复脚本先跑通。AWS 费用留到 M1.5，账单告警 5 美元。
+
+## M1.5 · 上云（可选，~1 周）
+
+**目标**：同一镜像上 Lightsail；手机/外面随时能用；云作为可选部署，不阻塞主路径。
+
+- [ ] Lightsail + Docker + Caddy TLS + 域名（或 Tailscale）
+- [ ] Turso 或 SQLite 持久卷；数据从本地导出/导入
+- [ ] `AUTH_MODE=password`；`AUTH_SECRET` / `AUTH_PASSWORD_HASH`；CLI token
+- [ ] 每日备份回本机 `E:\marvis-data\backups`；恢复演练
+- [ ] PWA manifest / 安装到主屏（Web Push v1.x）
+- [ ] GitHub Actions 部署（tag 触发）；健康检查
+
+**验收**：① 手机 4G 可打开 Web；② 云重启后会话不丢；③ 本地备份可恢复；④ 一条命令回滚到上一镜像。
+
+**教材**：云原生 PDF 的交付/运行/治理；Caddy 文档。
+
+**风险**：AWS 费用与公网暴露。对策：Lightsail 固定价 + 账单告警 5 美元；只开 443；单用户密码 + TLS；Tailscale 优先。
 
 ## M2 · 记忆层 v1（~5 周，重投）
 
 **目标**：主讲点。四类记忆跑通「提取 → 存储 → 注入 → 度量」全闭环。
 
-- [ ] `memory/store`：`memories` 表 + FTS5 检索 + CRUD CLI（记忆可查看、可编辑、可归档——可解释性）
-- [ ] `mastery`：**掌握度模型**——知识点掌握状态 / 断点 / 成长轨迹，状态机 + 证据计数（第三类记忆公民，独门格）；**L1 判定 = 闭卷复述通过**（费曼），「看过/收藏」不产生掌握度
-- [ ] `coach/goals`（M2 后半）：**陪跑循环属主**——目标录入协议（拒收「学完/掌握/提升」，强制改写为「日期+数字+可验证动作」；三前提检查；挂身份+反愿景）、现状盘点向导（先看台账数据再定数）、障碍清单（每周一个主要障碍）、策略生成器（每个动作挂障碍 id）
-- [ ] `profile/serve`：**画像与上下文开放接口**——MCP server + HTTP 只读起步、分 scope 授权；验收时用另一个 Agent（如 Claude / WorkBuddy）实际调用成功
-- [ ] `memory/extract`：会话结束钩子，LLM 提炼候选记忆 → 去重合并（与现有记忆比对）→ 落库；`source_ref` 必须可回溯
-- [ ] `memory/inject`：对话开始时按查询召回，重要性 × 时间衰减排序，token 预算硬上限
-- [ ] 习惯判定：≥3 个不同日期独立证据才升级 `stable`（Persom 口径）；用户纠正 → `contested` 待重验
-- [ ] 评测集 v1：50 条「该记住的事」测试用例（三周前说过的偏好、上次面试的结论、当前求职目标…）
-- [ ] 记忆命中率统计：每周抽 N 次实际使用，注入的记忆被采用比例，人工打分
-- [ ] **A/B 盲评第一轮**：同类问题有/无记忆注入各跑一次，盲评质量
+- [ ] `memory-store` / `memory-extract` / `memory-inject`：四类记忆、candidate + evidence、FTS5 检索、session_end + 手动 + 补跑、分场景预算；设计见 [`modules/memory-store.md`](modules/memory-store.md)、[`modules/memory-extract.md`](modules/memory-extract.md)、[`modules/memory-inject.md`](modules/memory-inject.md)
+- [ ] `mastery`：K0–K4 + 断点 + 证据；闭卷才算掌握；设计见 [`modules/mastery.md`](modules/mastery.md)
+- [ ] `coach-goals`（M2 后半）：目标录入 / 现状盘点 / 障碍 / 策略；设计见 [`modules/coach-goals.md`](modules/coach-goals.md)
+- [ ] `profile-serve` 延后 v1.x：边界已定，实现细节上云前再定；见 [`modules/gateway.md`](modules/gateway.md) §10；M2 不占时间
+- [ ] 习惯判定、评测集 v1、`goal_entry` seed eval、命中率统计、A/B 盲评第一轮（验收口径见 `modules/memory-*.md` / `modules/eval.md`）
 
-**验收**：① 记忆命中率连续 4 周有数据；② A/B 盲评有第一轮对照结果（哪怕不显著，如实记）；③ 我能用 CLI 翻看「它都记住了我什么」并改掉错的。
+**验收**：① 记忆命中率连续 4 周有数据；② A/B 盲评有第一轮对照结果（哪怕不显著，如实记）；③ 我能用 CLI 翻看「它都记住了我什么」并改掉错的；④ `goal_entry` seed eval 有基线；⑤ candidate 审核 + 敏感导出脱敏跑通。
 
 **教材**：MemGPT（主存/外存分层思想）、Joye 简历（钩子提取 + 去重 + 时间衰减注入）、Persom（证据保留、习惯判定、可纠正）、Voyager（技能库：验证成功的流程沉淀为可复用 skill——程序记忆的先声）；**零件参照**（`docs/RESEARCH.md` §4）：Inno Agent（L1 上下文包注入、持久事实走工具写入）、Study Senpai（候选记忆审核队列、SM-2 复习算法）、昔涟（遗忘曲线衰减参数）。
 
-**风险**：提取质量差导致记忆库污染。对策：提取结果先入 `candidate` 状态（判定层基因），高频使用或人工确认才转正；每周翻看 10 分钟。
+**风险**：提取质量差导致记忆库污染。对策：提取结果先入 `candidate` 状态（判定层基因），≥2 个不同 `session_ref` 或人工确认才转正；敏感内容标 `sensitive`、只本地；每周翻看 10 分钟。
 
 ## M3 · 主动性 v1（~3 周）
 
 **目标**：它会看时机来找我；内容情报站作为首个主动场景。
 
-- [ ] `proactive/scheduler`：cron 任务表、持久化、错过补偿、重启恢复
-- [ ] `coach/dispatch`：每日派单 ≤3 件、1 件要事；每条带预估分钟数 + 预写障碍；晚上三对照（完成/估时偏差/障碍猜中）
-- [ ] `coach/review`：周复盘六步 + 归因三查 + 拖延分诊 + 阈值效应判效（换方法不换目标）+ 时间四分类统计；错题本（同类三次升级规则）；问题诊疗走 AQAL 四象限根因框架
-- [ ] 内容情报站管线（iaieye 架构）：抓取（技术博客/小说更新/纪录片源）→ 选稿 → 事实核对 → 生成个人日报；**选稿纪律：必须引用当前障碍（「因为你本周在攻 X」），否则宁可不推**（战术收集癖批判）
-- [ ] `proactive/timing`：推送时机规则（免打扰时段、每日上限、攒批策略）
-- [ ] `channel/im` 推送通道：**飞书 bot 为主、微信桥接备选**（2026-11-23 拍板，Inno Agent 已验证此路；微信桥接有合规灰区，先飞书），采纳结果（打开/忽略/关闭）入库
-- [ ] 时机 badcase 台账：每次「推得不是时候」记一条，月度归因
+- [ ] `proactive-scheduler` / `timing`：cron、持久化、补偿、窗口 / 免打扰 / 上限、CLI/Web inbox、badcase；设计见 [`modules/proactive.md`](modules/proactive.md)
+- [ ] `coach-dispatch`：每日 ≤3 / 1 要事、估时 + 预写障碍、三对照；设计见 [`modules/coach-dispatch.md`](modules/coach-dispatch.md)
+- [ ] `coach-review`：周检六步、归因三查、拖延分诊、阈值判效、时间四分类、错题本；设计见 [`modules/coach-review.md`](modules/coach-review.md)
+- [ ] `coach-diagnose`：issue 生命周期、AQAL、方案 ≥5、跟进；设计见 [`modules/coach-diagnose.md`](modules/coach-diagnose.md)
+- [ ] agent eval seed：`dispatch` / `review_attribution` 10–20 case + 手动 gate
+- [ ] 内容情报站管线 + 选稿纪律（必须引用当前障碍，否则不推）
 
-**验收**：① 连续 2 周日报送达；② 采纳率有数；③ badcase ≥5 条且有一轮改进。
+**验收**：① 连续 2 周计划/复盘在 CLI/Web inbox 出现并被读到；② 采纳率有数；③ 时机 badcase ≥5 条且有一轮改进；④ `dispatch` / `review_attribution` seed eval 有基线。
 
 **教材**：iaieye about 页（管线全长）、Persom（不打扰原则）、`METHODS.md` §1.1/1.2/1.4（coach 行为规则的出处原文，实现前复读）。
 
@@ -98,12 +113,13 @@
 
 **目标**：所有指标汇聚一处，简历数字的产线。
 
-- [ ] `eval/traces`：JSONL 轨迹 → Turso → 查询面板（每次调用 model/tokens/latency/工具序列）
+- [ ] `eval/traces`：JSONL 轨迹 → SQLite/Turso → 查询面板（每次调用 model/tokens/latency/工具序列）
 - [ ] 指标落地：闭环数 + 问题存活时间 + 派单命中率 + 断点密度（正本 §8 前四项）+ 记忆命中率 + A/B 结果
+- [ ] 3 个 agent eval 全量（30+ case）+ regression gate；P0/P1 badcase 变异自证
 - [ ] BadCase 归因 → 回流工作流（深信服简历写法的自己的版本）
 - [ ] release 口径文件：每个指标的口径随版本钉死，防口径漂移
 
-**验收**：面板连续 2 周出数；每个指标都能讲出「口径是什么、现在多少、说明什么」。
+**验收**：面板连续 2 周出数；每个指标都能讲出「口径是什么、现在多少、说明什么」；agent eval gate 能拦住一次真实回归。
 
 **教材**：RuleArena 知识页（判定器独立、成对陈述强弱项）、raw/sloved 里的大厂评测十篇（阿里/腾讯/美团图灵/孙敦灿/得物）。
 
