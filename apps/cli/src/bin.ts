@@ -1,4 +1,6 @@
+import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { formatReplaySummary, replaySession } from './replay.js';
 
 const DEFAULT_GATEWAY = 'http://127.0.0.1:8787';
 
@@ -135,6 +137,7 @@ usage:
   marvis health
   marvis echo <text>
   marvis chat <text>
+  marvis replay <session.jsonl>
 
 env:
   MARVIS_GATEWAY_URL  gateway base URL (default ${DEFAULT_GATEWAY})`;
@@ -148,6 +151,16 @@ export async function run(
 
   if (!command || command === 'help' || command === '--help') {
     console.log(usage());
+    return 0;
+  }
+
+  if (command === 'replay') {
+    const file = rest[0];
+    if (!file) {
+      console.error('usage: marvis replay <session.jsonl>');
+      return 2;
+    }
+    console.log(formatReplaySummary(replaySession(await readFile(file, 'utf8'))));
     return 0;
   }
 
