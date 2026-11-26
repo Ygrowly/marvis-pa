@@ -25,19 +25,19 @@
 
 **目标**：dsh 地基跑通 + 第一个自研插件上线 + 工程规范就位。不追求功能，追求「地基的形状对、源码读进去」。
 
-> 进度（2026-11-25）：环境 / TS 工具链 / dsh SDK 桥接 / gateway+CLI 流式 / replay 已完成；真实模型回复（需本地 key）与崩溃演练待做。
+> 进度（2026-11-27）：环境 / TS 工具链 / dsh SDK 桥接 / gateway+CLI 流式 / replay 已完成；budget-guard 纯策略 + 测试已完成（token 两段式：输入预检 + 事后结算；额外预算 + 硬上限），directive 读取/校验、turn 状态机、dsh 插件入口（`apply` / `inject` / 事件接线 + 构建）、profile 安装 + 进程内停止验证已完成；gateway 日账本（扫日志 + pending 覆盖）、directive 写入、80% 预警（每日 token + step/time）、`budget_exceeded` 映射、CLI `--session` / `--extra-*` 与退出码 3、全局 run 串行化 + 同 session 409 已完成；真实模型路径（attempt / message / compaction 停止）与崩溃演练待验证。
 
 - [x] **环境**：**Node 24+**（dsh 要求）+ pnpm；monorepo 结构 `plugins/*`（dsh 插件）+ `apps/*`（cli、web、gateway 客户端）+ `packages/*`（共享库）
 - [x] TS 工程规范：tsc + vitest + biome（lint 规则从第一天就上——Lauren Tan：纠正固化为规则，不写文档）
 - [x] **dsh 跑通**：`sdk-minimal` profile 起服务，CLI 经 gateway 连上对话；模型适配器接一个 provider（配置可换）——已用 `@deepseek-ai/dsh-sdk-client` 完成握手与 turn 循环；真实回复待本地设置 `DEEPSEEK_API_KEY` 后验证
 - [x] **gateway 骨架**：Hono + `/api/v1/health` + `/api/v1/rpc` echo + SSE echo；CLI 通过 gateway 对话（localhost，无 auth）——新增 `/api/v1/chat` 与 `/api/v1/chat/stream`
-- [ ] **第一个自研插件** `plugin/budget-guard`：三重预算守卫（轮次/token/时间）+ 超限降级——挂 dsh 事件钩子实现，不碰内核
+- [ ] **第一个自研插件** `plugin/budget-guard`：单轮步数 / 时间 + 每日 token；80% 预警、100% 安全停止——挂 dsh 事件钩子实现，不碰内核；口径见 [`modules/budget-guard.md`](modules/budget-guard.md)
 - [x] **会话日志消费**：读 dsh 仅追加事件日志，写一个 replay 小工具验证崩溃恢复（重放重建状态）——`marvis replay <session.jsonl>`；真实 kill 演练待做
 - [ ] 工具权限三级标注落地：先注册 3 个工具（`memory_note`、`file_read`、`web_search`），L2/L3 走 dsh 审批策略
 - [x] 测试：gateway 路由 / SSE echo、会话重放
-- [ ] 测试：预算超限降级
+- [x] 测试：预算预警 / 停止 / 临时加预算
 
-**验收**：① 对话中途 kill 进程，重放日志恢复上下文；② 配置文件换 provider，插件代码零改动；③ 预算超限时有降级行为而非死循环；④ `budget-guard` 以标准 `dsh-plugin` 形态可独立安装/卸载；⑤ CLI 经 gateway 收到流式回显，断线可重连。
+**验收**：① 对话中途 kill 进程，重放日志恢复上下文；② 配置文件换 provider，插件代码零改动；③ 预算超限时有预警 + 安全停止，而不是死循环（模型降级 M1、上下文压缩 M2）；④ `budget-guard` 以标准 `dsh-plugin` 形态可独立安装/卸载；⑤ CLI 经 gateway 收到流式回显，断线可重连。
 
 **教材**（边做边读，≤30min/天）：dsh 官方仓库（58 个能力包挑核心的读：插件生命周期、会话日志、工具注册）→ 《深入浅出 DeepSeek Harness》官方连载（含 learning-coach 示例插件——正是我们 coach 族的跑例）→ Cordis 文档（`apply(ctx)`/可逆效果/事件总线）；Inno Agent 源码留作 M2 参照（`docs/RESEARCH.md` §2）。
 
@@ -64,7 +64,9 @@
 
 ## M1.5 · 上云（可选，~1 周）
 
-**目标**：同一镜像上 Lightsail；手机/外面随时能用；云作为可选部署，不阻塞主路径。
+> **云选型拍板（2026-11-26）**：阿里云飞天计划学生机（学生认证免费领 ECS，够用且零成本）等值替换 Lightsail；M1.5 清单一列的 Lightsail 均按此理解。AWS 概念（EC2/Lightsail/账单告警）面试时对照着讲即可，不重复买两份。若学生机名额/续费出问题，备选腾讯云云+校园（约 9.9 元/月）。
+
+**目标**：同一镜像上云（Lightsail→阿里云学生机）；手机/外面随时能用；云作为可选部署，不阻塞主路径。
 
 - [ ] Lightsail + Docker + Caddy TLS + 域名（或 Tailscale）
 - [ ] Turso 或 SQLite 持久卷；数据从本地导出/导入

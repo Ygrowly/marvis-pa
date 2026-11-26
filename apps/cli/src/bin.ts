@@ -16,7 +16,20 @@ type SseFrame = {
   data: unknown;
 };
 
-type StreamOutcome = { kind: 'done'; finalResponse: string } | { kind: 'error'; message: string };
+type StreamOutcome =
+  | { kind: 'done'; finalResponse: string }
+  | { kind: 'error'; message: string }
+  | { kind: 'budget'; message: string };
+
+export type ChatOptions = {
+  readonly text: string;
+  readonly sessionId?: string;
+  readonly extraBudget?: {
+    readonly steps?: number;
+    readonly minutes?: number;
+    readonly tokens?: number;
+  };
+};
 
 function parseFrame(frame: string): SseFrame | null {
   let event = 'message';
@@ -42,7 +55,7 @@ function parseFrame(frame: string): SseFrame | null {
   }
 }
 
-function handleFrame(frame: SseFrame): StreamOutcome | null {
+export function handleFrame(frame: SseFrame): StreamOutcome | null {
   if (frame.event === 'session') {
     const sessionId = (frame.data as { sessionId?: unknown }).sessionId;
     if (typeof sessionId === 'string') {
@@ -67,6 +80,26 @@ function handleFrame(frame: SseFrame): StreamOutcome | null {
     return null;
   }
 
+  if (frame.event === 'budget.warning') {
+    const warning = frame.data as { budget?: unknown; used?: unknown; limit?: unknown };
+    const percent =
+      typeof warning.used === 'number' && typeof warning.limit === 'number' && warning.limit > 0
+        ? Math.round((warning.used / warning.limit) * 100)
+        : '?';
+    console.error(
+      `budget warning: ${String(warning.budget)} ${warning.used}/${warning.limit} (${percent}%)`,
+    );
+    return null;
+  }
+
+  if (frame.event === 'budget.exceeded') {
+    const hint = (frame.data as { hint?: unknown }).hint;
+    return {
+      kind: 'budget',
+      message: typeof hint === 'string' ? hint : 'budget exceeded',
+    };
+  }
+
   if (frame.event === 'done') {
     const finalResponse = (frame.data as { finalResponse?: unknown }).finalResponse;
     return {
@@ -76,18 +109,82 @@ function handleFrame(frame: SseFrame): StreamOutcome | null {
   }
 
   if (frame.event === 'error') {
-    const message = (frame.data as { message?: unknown }).message;
+    const data = frame.data as { error?: unknown; message?: unknown; hint?: unknown };
+    if (data.error === 'budget_exceeded') {
+      return {
+        kind: 'budget',
+        message: typeof data.hint === 'string' ? data.hint : 'budget exceeded',
+      };
+    }
+    const message = data.message;
     return { kind: 'error', message: typeof message === 'string' ? message : 'harness error' };
   }
 
   return null;
 }
 
-async function streamChat(text: string, baseUrl: string): Promise<number> {
+export function parseChatArgs(args: readonly string[]): ChatOptions | string {
+  const parts: string[] = [];
+  const extra: { steps?: number; minutes?: number; tokens?: number } = {};
+  let sessionId: string | undefined;
+  let hasExtra = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === '--session') {
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith('--')) {
+        return 'missing value for --session';
+      }
+      sessionId = value;
+      index += 1;
+      continue;
+    }
+    if (arg === '--extra-steps' || arg === '--extra-minutes' || arg === '--extra-tokens') {
+      const value = args[index + 1];
+      const amount = Number(value);
+      if (value === undefined || !Number.isSafeInteger(amount) || amount < 1) {
+        return `invalid value for ${arg}: expected a positive integer`;
+      }
+      extra[arg.slice('--extra-'.length) as 'steps' | 'minutes' | 'tokens'] = amount;
+      hasExtra = true;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      return `unknown option: ${arg}`;
+    }
+    parts.push(arg);
+  }
+
+  const text = parts.join(' ').trim();
+  if (text.length === 0) {
+    return 'usage: marvis chat [--session <id>] [--extra-steps <n>] [--extra-minutes <n>] [--extra-tokens <n>] <text>';
+  }
+
+  return {
+    text,
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(hasExtra ? { extraBudget: extra } : {}),
+  };
+}
+
+async function streamChat(options: ChatOptions, baseUrl: string): Promise<number> {
+  const body: Record<string, unknown> = { text: options.text };
+  if (options.sessionId !== undefined) {
+    body.sessionId = options.sessionId;
+  }
+  if (options.extraBudget !== undefined) {
+    body.extraBudget = options.extraBudget;
+  }
+
   const res = await fetch(`${baseUrl}/api/v1/chat/stream`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify(body),
   });
 
   if (!res.ok || !res.body) {
@@ -117,6 +214,10 @@ async function streamChat(text: string, baseUrl: string): Promise<number> {
     }
   }
 
+  if (outcome?.kind === 'budget') {
+    console.error(outcome.message);
+    return 3;
+  }
   if (outcome?.kind === 'error') {
     console.error(outcome.message);
     return 1;
@@ -136,8 +237,14 @@ function usage(): string {
 usage:
   marvis health
   marvis echo <text>
-  marvis chat <text>
+  marvis chat [--session <id>] [--extra-steps <n>] [--extra-minutes <n>] [--extra-tokens <n>] <text>
   marvis replay <session.jsonl>
+
+exit codes:
+  0  ok
+  1  error
+  2  bad usage
+  3  budget exceeded
 
 env:
   MARVIS_GATEWAY_URL  gateway base URL (default ${DEFAULT_GATEWAY})`;
@@ -185,12 +292,12 @@ export async function run(
   }
 
   if (command === 'chat') {
-    const text = rest.join(' ');
-    if (!text) {
-      console.error('usage: marvis chat <text>');
+    const parsed = parseChatArgs(rest);
+    if (typeof parsed === 'string') {
+      console.error(parsed);
       return 2;
     }
-    return streamChat(text, baseUrl);
+    return streamChat(parsed, baseUrl);
   }
 
   console.error(`unknown command: ${command}`);

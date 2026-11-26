@@ -65,10 +65,15 @@ export function extractFailure(notification: HarnessNotification): string | null
 
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 
+/** One home for the dsh data directory shared by the harness and the budget ledger. */
+export function resolveDshHome(): string {
+  return process.env.DSH_HOME ?? path.join(repoRoot, 'data', 'dsh');
+}
+
 export function createHarness(): ChatHarness {
   const harness = new DeepSeekHarness({
     profile: process.env.MARVIS_DSH_PROFILE ?? 'sdk-minimal',
-    dshHome: process.env.DSH_HOME ?? path.join(repoRoot, 'data', 'dsh'),
+    dshHome: resolveDshHome(),
     cwd: process.env.MARVIS_WORKSPACE ?? repoRoot,
     provider: process.env.MARVIS_PROVIDER ?? 'deepseek-official',
     model: process.env.MARVIS_MODEL ?? 'deepseek-v4-flash',
