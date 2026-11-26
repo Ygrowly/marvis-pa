@@ -55,6 +55,7 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 - 错误：`-32700 parse` / `-32600 invalid request` / `-32601 method not found` / `-32602 invalid params` / 应用错误 `4xxx`。
 - `params` 用 Zod schema 校验；类型放 `packages/shared`，CLI/Web 共用。
 - `chat.send` 带 `client_msg_id`；同一 id 重试不重复起 turn（幂等）。
+- `chat.send` 参数含 `text` / `client_msg_id` / `session_id?` / `extra_budget?`；`extra_budget` 的语义与校验见 [`budget-guard.md`](budget-guard.md)，gateway 只做透传与硬上限校验。
 - `chat.send` 返回 `{turn_id}`，正文走 SSE；不把长 turn 挂在单个 HTTP 请求上。
 - v1 方法：`session.create` / `session.list` / `session.resume` / `session.archive`、`chat.send` / `chat.cancel`；coach 方法（`plan.get` / `review.get` / `memory.search` / `issue.list`）随模块上线挂载。
 - 方法名稳定；破坏性改动走 `/api/v2`。
@@ -62,7 +63,8 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 ### 3.2 SSE
 
 - `GET /api/v1/events?session_id=...`；Web 用 Cookie，CLI 用 Bearer + `fetch` 流。
-- 事件：`turn.start` / `message.delta` / `message.done` / `tool.call` / `tool.result` / `turn.end` / `error` / `push` / `heartbeat`。
+- 事件：`turn.start` / `message.delta` / `message.done` / `tool.call` / `tool.result` / `turn.end` / `budget.warning` / `budget.exceeded` / `error` / `push` / `heartbeat`。
+- 预算事件字段见 [`budget-guard.md`](budget-guard.md) §4；gateway 只负责发，不解释策略。
 - `id` = dsh 事件 id；支持 `Last-Event-ID` 从 dsh 日志重放；缺口发 `resync`，客户端重取会话。
 - 心跳 15s；`retry: 3000`；代理关 buffering（Caddy `flush_interval -1`），`X-Accel-Buffering: no`。
 - 一个客户端一个 SSE；同会话多客户端广播；连接断开不取消 turn（turn 由 gateway 托管）。
@@ -244,3 +246,4 @@ usage_daily (
 - 2026-11-25：gateway / cli / web / infra 对齐。决定：本地优先、云就绪；v1 入口 CLI + Web；Hono 薄 BFF；SSE + JSON-RPC；单用户 auth（local / password）；2 张投影表；Docker + Caddy；不用开源网关产品（Kong / LiteLLM / Open WebUI / Keycloak）；IM / 移动端延后。
 - 2026-11-25：profile-serve 边界对齐（v1.x）：本地 stdio MCP 先行、`sensitive` 不返回、scope token、4 个只读 tool；备份路径统一为数据目录下 `backups/`。
 - 2026-11-25：并入 profile-serve（v1.x 只读开放）；删除独立 `modules/profile-serve.md`。
+- 2026-11-25：接口补 `chat.send` 的 `session_id` / `extra_budget` 与 SSE `budget.warning` / `budget.exceeded`；预算语义与字段见 [`budget-guard.md`](budget-guard.md)。

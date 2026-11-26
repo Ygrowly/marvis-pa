@@ -17,6 +17,7 @@
 | coach-diagnose | 已对齐 | [modules/coach-diagnose.md](modules/coach-diagnose.md) |
 | proactive-scheduler / timing | 已对齐 | [modules/proactive.md](modules/proactive.md) |
 | eval-harness / traces | 已对齐 | [modules/eval.md](modules/eval.md) |
+| budget-guard | 已对齐（M0） | [modules/budget-guard.md](modules/budget-guard.md) |
 | gateway / cli / web / infra / profile-serve | 已对齐（profile-serve v1.x） | [modules/gateway.md](modules/gateway.md) |
 
 ## 2. 核心术语（跨模块）
@@ -45,6 +46,7 @@
 | 抽取 extract | 从会话事件生成 candidate + evidence；不直接转正 | memory-extract |
 | 注入 inject | 按场景检索 active、排序、限额后放入上下文 | memory-inject |
 | 敏感记忆 | `sensitivity='sensitive'`；只本地、默认不进 eval、导出脱敏 | memory-store |
+| 预算 budget | 单轮步数 / 时间 + 每日 token；80% 预警、100% 停止 | budget-guard |
 | personal profile | 个人画像 / 上下文；profile-serve 暴露的对象 | gateway（profile-serve） |
 | mastery profile | 题卷 / 评分模板；不是个人画像 | mastery |
 
@@ -59,6 +61,7 @@
 7. **外部动作分级**：授权内推给自己 = 自动 + 日志；发给别人 / 新通道 / 敏感内容 = 先问（`ARCHITECTURE.md` §5）。
 8. **敏感记忆只本地**：`sensitivity='sensitive'` 的记忆不进 eval 集、导出默认脱敏、不发给第三方；注入仅在本地 / 已认证上下文。
 9. **开放接口只读**：profile-serve 不写；`sensitive` 不通过任何开放接口返回；scope token 可撤销，调用留审计。
+10. **预算停止可解释**：预算停止必须带 `budget:steps|time|tokens` 结构化原因；供应商限流（429 / `RATE_LIMIT`）不是预算停止，走重试 / 降级；禁止静默截断上下文或偷偷换模型。
 
 ## 4. 模块文档模板
 
@@ -81,3 +84,5 @@
 - 2026-11-25：memory-extract / memory-inject 对齐；会话结束 + 手动 + 启动补跑；四类都抽、procedure 从严；敏感记忆入库但只本地；注入分场景限额；memory-store 加 `sensitivity`。
 - 2026-11-25：profile-serve 边界对齐（v1.x）：本地 stdio MCP 先行；`sensitive` 一律不返回；scope token 本地也验；先 4 个只读 tool；实现细节待 M1.5 前。补 `personal profile` / `mastery profile` 术语与不变量 #9。
 - 2026-11-25：文档治理：profile-serve 并入 `modules/gateway.md`（v1.x 只读开放），删除独立模块文档；顶层文档去重，规范内容只留 `modules/*.md` / `PLAN.md`。
+- 2026-11-25：budget-guard 对齐（M0）：按模型步数；8 步/轮、10 分钟/轮、300k token/天；80% 预警、100% 停止；CLI 临时加预算；新增不变量 #10。
+- 2026-11-25：budget-guard 参考 Claude Code / Codex / dsh 对齐：预警归 gateway、预算停止与供应商限流分开、日窗口 `dailyResetAt`、重试 / 压缩计入日账本；不变量 #10 补「供应商限流不是预算停止」。
