@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > 跨工具（Claude Code / Codex / Cursor）的仓库约定，单一源。Claude 的补充规则放 `CLAUDE.md` 并 `@AGENTS.md` 导入。
-> 现状：M0 骨架进行中（workspace / gateway / CLI / dsh SDK 桥接已跑通）；文档对齐已完成。
+> 现状：M0 骨架验收已过（真实 provider 下预算 / 工具 / 恢复 / 重连已验证；compaction 属 M2，未验证）；下一步 M1 统一入口。
 
 ## 语言
 
@@ -19,6 +19,8 @@
 | `docs/PLAN.md` | 里程碑、验收、风险 | 排期 / 验收 |
 | `docs/METHODS.md` | 方法 → 机制 → 落点 | 设计评审 / 找依据 |
 | `docs/RESEARCH.md` | 竞品事实与来源 | 对外论证 / 调研 |
+| `docs/INTERVIEW-NOTES.md` | 模块踩过的坑、取舍、面试讲法 | 模块完成后 / 复盘 |
+| `docs/M0-RETRO.md` | M0 闭环卡、证据表、面试问答 | 里程碑收口 / 面试准备 |
 | `AGENTS.md` | 跨工具约定 + 学习协议 | 开工前 / 开发 / 复盘 |
 
 - **一个事实只有一个家**：规范内容（DDL、状态机、算法、验收口径）只在 `modules/*.md` / `PLAN.md`；其它文档只摘要 + 链接。

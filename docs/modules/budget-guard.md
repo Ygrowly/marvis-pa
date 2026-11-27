@@ -1,7 +1,7 @@
 # budget-guard · 预算守卫
 
 > M0 第一个自研 dsh 插件。边界、口径、状态机、配置与验收。
-> 状态：v0.7（2026-11-27，预警 / 临时加预算 / 串行化落地）。
+> 状态：v0.9（2026-11-27，真实 provider 下三条停止路径验证）。
 
 ## 1. 边界
 
@@ -161,7 +161,8 @@ idle
 **对外事件（gateway -> CLI/Web）**
 
 - `budget.warning`：`{ budget, used, limit, ratio, resetsAt? }`；不停止，同一 turn 同一预算最多一次，每日 token 每天最多一次。
-- `budget.exceeded`：`{ budget, used, limit, resetsAt?, hint }`；SSE 展示用；同一轮同时以错误码 `budget_exceeded` 返回。
+- `budget.exceeded`：`{ budget, used, limit, resetsAt?, hint, detail? }`；SSE 展示用；同一轮同时以错误码 `budget_exceeded` 返回。
+- 同一 turn 既有 `budget:*` 停止又有 attempt 失败时，先判预算：返回 429 `budget_exceeded`，失败原因放 `detail`，不报 502 `harness_error`。预算停止是本地策略结论，不能因为停止动作伴随的 provider 错误而改变。
 - `used` / `limit` 对时间用毫秒，对步数 / token 用个数；`resetsAt` 只在每日 token 上出现。
 - 实现（2026-11-27）：每日 token 预警在 `prepare` 后立即发（SSE 首条 `budget.warning`；非流式成功响应带 `warning` 字段）；step / time 预警在 turn 内由 gateway 观察 `step/start` 与 80% 墙钟定时器发出；都不停止。预警去重状态只在 gateway 内存，重启后可能重复一次。
 - `used` 口径：steps 取本轮 `step/start` 事件数；time 取本轮 `turn/start` → `turn/end` 的毫秒差；tokens 取 directive 的 `dailyUsedTokens` 快照 + 本轮 `record` 记账值（可能超过 `limit`，属有界超支）。
@@ -280,20 +281,26 @@ run 结束后：
 - `ctx.sessionProjections.snapshot(session, ['contextPressure'])` 在首次 pre-step 可调用；首轮无 provider 样本时按 0 处理。
 - 安装 / 卸载命令可用；卸载后 pnpm 可能留下 `node_modules` link，以移除 profile patch 的 insert 为准。
 
-**待验证**
+**已实测（2026-11-27，真实 provider / opencode-go）**
 
-- 失败 attempt / 成功 message 路径的 cancel 与 `turn/end` 落点仍待真实模型验证（pre-step 路径已实测）。
-- 从 `assistant/attempt` / `assistant/message` 监听器里调用 `agent.cancel` 是否能打断当前 step / 重试，并正常落 `turn/end`。→ 实测。
-- `ctx.sessionProjections.snapshot(...)` 的 `projectedTokens` 在第二轮及以后是否反映真实下一请求 prompt；首轮按 0 已实测。→ 真实模型验证。
-- 成功 `assistant/message` 超限后标记 `stopRequested`、下一步 `pre-step` 取消的时序；如果本轮自然结束，`turn/end` 是 `completed`，gateway 如何标记超支。→ 实测。
-- `assistant/attempt` 的 stream 里最后一个 usage chunk 是否总能读到；失败 attempt / 重试的 usage 是否完整。→ 用真实日志 + 合成事件验证。
-- `compaction/summary.usage` 是否稳定存在；budget-guard 的 `prepend` 监听在真实 dsh 中是否确实先于 compaction-basic。→ 实测。
-- sdk-minimal 的 provider 单请求超时配置；`agent.cancel` 是否能中止 in-flight 请求。→ 查配置 + 实测。
-- gateway `resumeSession(sessionId)` + `--session` + directive 的组合是否可用。→ 实测。
-- 日账本按 `event.time` 分日、按 attempt 累加，与 `deriveTurnTokenUsage` 对账是否一致。→ 用合成日志测试。
+- step 预算：9 文件任务在第 9 步前停止；日志 `step/start` ×8、`turn/end = aborted / hook:budget:steps`，网关 429 `budget_exceeded` / `steps` / used 8 / limit 8；本轮 usage 16,960。
+- token 预检：隔离 home 写入 300k 当日合成用量后（账本 410,704 / 300,000，含其它演练用量），下一次真实请求在 provider 调用前停止；日志只有 `turn/start` / `turn/end = hook:budget:tokens`，无 `step/start`。
+- 成功 message 超限：合成 299k + 真实 message 1,084 = 300,084；step 1 的工具调用正常收尾，下一步 pre-step 停止，`turn/end = hook:budget:tokens`；有界超支 84。
+- 真实 usage 入账：`assistant/message` 的 `totalTokens` 进入日账本。
+- resume：真实 mid-turn kill 后 gateway 重启，`resumeSession` 恢复历史，模型回答出上一轮口令；`--session` 续聊可用。
+
+**仍未验证**
+
+- 失败 attempt 的 cancel / replay：provider refusal 未稳定复现。
+- `compaction/summary.usage` 与 prepend 顺序：compaction 属 M2，真实触发 NOT VERIFIED。
+- `assistant/attempt` 重试时最后一个 usage chunk 的完整性。
+- provider 单请求超时 / in-flight cancel；第二个 provider 的实际切换。
+- 时间预算 100% 停止（10 分钟）未单独演练；步数 / token 已覆盖。
 
 ## 8. 变更记录
 
+- 2026-11-27：v0.9，真实 provider（opencode-go / `deepseek-v4.1-flash`）实测：step 8/8 停止、token 预检停止、成功 message 超限后下一步停止（超支 84）、真实 usage 入账、mid-turn kill 后 resume；失败 attempt / compaction / 时间预算仍未验证。
+- 2026-11-27：v0.8，预算停止优先于 attempt 失败：同时出现 `budget:*` 与 provider 错误时仍返回 429 `budget_exceeded`，失败信息放 `detail`（流式同理）；gateway 单测覆盖非流式 / 流式两条路径。
 - 2026-11-27：v0.7，预警 / 临时加预算 / 串行化落地：每日 token 80% 预警（prepare 后发一次，每天一次）、turn 内 step / time 预警（SSE）；`extraBudget` + `resolveLimits`（超硬上限 400，不截断）；`budget.exceeded` 补 `used` / `limit` / `resetsAt`；CLI `--session` / `--extra-*` 与退出码 3；`RunGate` 全局 run 串行化 + 同 session 409 `session_busy`。
 - 2026-11-26：v0.6，gateway 日账本 + directive 落地：每轮扫描当日日志、pending 覆盖 dsh 200ms 持久化窗口、按 `(sessionId, seq)` 去重；directive 写失败 fail-closed；`turn/end` 预算停止映射为 429 `budget_exceeded` / SSE `budget.exceeded`；端到端验证在 provider 请求前停止。
 - 2026-11-26：v0.5，进程内最小 turn 实测：profile 安装 + insert 加载、directive 读取、token 预检 `cancel + reject` 落成 `turn/end` = `aborted` / `hook budget:tokens`，无 `step/start` 或 provider 请求；补安装 / 卸载说明。

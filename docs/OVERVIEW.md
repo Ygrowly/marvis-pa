@@ -106,6 +106,24 @@ eval 读事件与表，不改状态
 - **规则落代码**：目标录入、派单上限、复盘判据在 schema / 代码 / 测试，不落 prompt；方法出处见 `METHODS.md`。
 - **可解释**：每条记忆 / 证据带 `source_ref`，可查看、可编辑、可归档。
 
-## 8. v1 不做什么
+## 8. 本地运行（M0 当前）
+
+前置：Node 24+、pnpm；`sdk-minimal` profile 已装在 `data/dsh/profiles/`（本机数据，git-ignored）。
+
+```powershell
+$env:OPENCODE_API_KEY = '<key>'   # 或写进仓库根目录 .env（git-ignored）；已有 env 优先
+pnpm gateway                       # http://127.0.0.1:8787
+pnpm cli chat "你好"               # 另一终端；继续会话加 --session <id>
+```
+
+- gateway 启动时读取仓库根 `.env`（`process.loadEnvFile`），已有环境变量优先；key 不进仓库 / 日志 / 文档。
+- gateway 启动时若未设置 `MARVIS_WORKSPACE`，默认仓库根；dsh turn 与 `file_read` 共用同一 workspace，避免相对路径解析到 `apps/gateway`。
+
+- 默认 provider 路由 `opencode-go`（pi-ai / OpenAI-compatible），`baseURL=https://opencode.ai/inference/go/openai/v1`，模型 `deepseek-v4.1-flash`；配置在 profile 的 `cordis.patch.yml`，换 provider 只改 profile / env。
+- 可选 env：`MARVIS_PROVIDER` / `MARVIS_MODEL` / `MARVIS_WORKSPACE` / `DSH_HOME` / `PORT` / `MARVIS_GATEWAY_URL`。
+- 缺 key 时 gateway 返回 502 `harness_error`，message 指出缺哪个 env；不会静默降级到别的 provider。
+- 数据：`data/dsh/sessions/**`（事件日志）、`data/dsh/budget/`（预算 directive）；开发期都在 `data/`，git-ignored。
+
+## 9. v1 不做什么
 
 IM / 移动端、profile-serve 实现、向量检索、多 Agent 编排、多用户 / SaaS、事务执行型助手。

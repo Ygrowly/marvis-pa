@@ -1,7 +1,7 @@
 # Marvis PA · 领域模型索引
 
 > 术语、模块边界、跨模块不变量的入口。整体链路见 [`OVERVIEW.md`](OVERVIEW.md)；每个模块的 schema / 状态机在 `modules/*.md`；架构见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，方法论见 [`METHODS.md`](METHODS.md)，里程碑见 [`PLAN.md`](PLAN.md)。
-> 状态：v0.14（2026-11-25，文档治理：profile-serve 并入 gateway；索引 / 术语 / 不变量收尾）。
+> 状态：v0.15（2026-11-27，补 tools 模块与工具权限不变量）。
 
 ## 1. 模块索引
 
@@ -18,6 +18,7 @@
 | proactive-scheduler / timing | 已对齐 | [modules/proactive.md](modules/proactive.md) |
 | eval-harness / traces | 已对齐 | [modules/eval.md](modules/eval.md) |
 | budget-guard | 已对齐（M0） | [modules/budget-guard.md](modules/budget-guard.md) |
+| tools | 已对齐（M0） | [modules/tools.md](modules/tools.md) |
 | gateway / cli / web / infra / profile-serve | 已对齐（profile-serve v1.x） | [modules/gateway.md](modules/gateway.md) |
 
 ## 2. 核心术语（跨模块）
@@ -47,6 +48,7 @@
 | 注入 inject | 按场景检索 active、排序、限额后放入上下文 | memory-inject |
 | 敏感记忆 | `sensitivity='sensitive'`；只本地、默认不进 eval、导出脱敏 | memory-store |
 | 预算 budget | 单轮步数 / 时间 + 每日 token；80% 预警、100% 停止 | budget-guard |
+| 工具级别 tool level | L1 自动 + 审计；L2 写 / L3 外部动作必须审批；无审批服务则拒绝 | tools |
 | personal profile | 个人画像 / 上下文；profile-serve 暴露的对象 | gateway（profile-serve） |
 | mastery profile | 题卷 / 评分模板；不是个人画像 | mastery |
 
@@ -62,6 +64,7 @@
 8. **敏感记忆只本地**：`sensitivity='sensitive'` 的记忆不进 eval 集、导出默认脱敏、不发给第三方；注入仅在本地 / 已认证上下文。
 9. **开放接口只读**：profile-serve 不写；`sensitive` 不通过任何开放接口返回；scope token 可撤销，调用留审计。
 10. **预算停止可解释**：预算停止必须带 `budget:steps|time|tokens` 结构化原因；供应商限流（429 / `RATE_LIMIT`）不是预算停止，走重试 / 降级；禁止静默截断上下文或偷偷换模型。
+11. **工具权限 fail-closed**：L1 自动 + 审计；L2 写 / L3 外部动作必须拿到 approved 才执行；composition 未挂 approval 服务时拒绝执行，不降级为自动通过；审计一次调用一条。
 
 ## 4. 模块文档模板
 
@@ -86,3 +89,4 @@
 - 2026-11-25：文档治理：profile-serve 并入 `modules/gateway.md`（v1.x 只读开放），删除独立模块文档；顶层文档去重，规范内容只留 `modules/*.md` / `PLAN.md`。
 - 2026-11-25：budget-guard 对齐（M0）：按模型步数；8 步/轮、10 分钟/轮、300k token/天；80% 预警、100% 停止；CLI 临时加预算；新增不变量 #10。
 - 2026-11-25：budget-guard 参考 Claude Code / Codex / dsh 对齐：预警归 gateway、预算停止与供应商限流分开、日窗口 `dailyResetAt`、重试 / 压缩计入日账本；不变量 #10 补「供应商限流不是预算停止」。
+- 2026-11-27：补 tools 模块（`file_read` L1 / `memory_note` L2 / `web_search` L3、审计、fail-closed）；新增术语「工具级别」与不变量 #11。
