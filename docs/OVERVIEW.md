@@ -46,6 +46,15 @@
 6. 会话结束 / 手动「记住这个」/ 启动补跑 → `memory-extract` 抽候选 + evidence，只写 `candidate`；你确认或 ≥2 次独立会话才转正。
 7. `usage_daily` / trace 更新；gateway 把结果流回 CLI/Web。
 
+**M0 实际范围**：记忆 / coach / 调度尚未实现。
+
+```text
+CLI → gateway[校验 · 幂等 · 恢复 session · RunGate] → 日账本 + directive
+    → dsh[budget-guard 在 loop 内停止] → gateway[记 usage · 映射结果] → SSE / JSON
+```
+
+细节：gateway 见 [`modules/gateway.md`](modules/gateway.md) §3.4；日账本见 [`modules/budget-guard.md`](modules/budget-guard.md) §4。
+
 ## 4. 一天 / 一周怎么跑
 
 ```text

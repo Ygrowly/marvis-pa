@@ -1,7 +1,7 @@
 # gateway / cli / web / infra（入口与部署）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.3（2026-11-25，并入 profile-serve）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.4（2026-11-27，补 M0 请求链路、TurnRegistry、RunGate 机制）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -77,22 +77,82 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 - `POST /api/v1/auth/login` / `logout`；`GET /api/v1/auth/me`。
 - `GET /` 静态 Web；`/assets/*` 长缓存；`index.html` no-cache；未知路径 fallback `index.html`（`/api/*` 除外）。
 
-### 3.4 M0 当前实现（与上面的 v1 目标分开读）
+### 3.4 M0 实现：gateway 在一轮请求里的作用
 
-M0 直接提供两个对话路由，尚未引入 `chat.send` / `turn_id` / 独立 SSE 通道：
+v1 的 `chat.send` / `turn_id` / 独立 SSE 通道尚未实现；M0 两个路由直接托管一次 run，职责在 M1 不变。
 
-- `POST /api/v1/chat`：同步返回 `{sessionId, finalResponse, finishReason}`，预算预警时附 `warning`。
-- `POST /api/v1/chat/stream`：SSE，事件 `session` / `notification` / `budget.warning` / `budget.exceeded` / `done` / `error`。
-- 请求体：`{text, sessionId?, clientMsgId?, extraBudget?}`；`text` 非空，`sessionId` 限制 `[A-Za-z0-9._-]{1,200}`，`clientMsgId` 限制 `[A-Za-z0-9._:-]{1,200}`。
-- `clientMsgId` 幂等：`TurnRegistry` 在 gateway 进程内保存进行中与最近 5 分钟已结束的 turn；首个请求是 owner，重复 id 直接 attach 到同一 outcome（非流式复用响应体，流式补发 `session` + 终态帧），不再次 `run()`、不重复记账。同 id 换 `sessionId` 返回 409 `client_msg_in_use`。
-- 重连边界：窗口只在单进程内；gateway 重启后同 id 会被当作新 turn（CLI 只在看到 `session` 帧后重试，仍无法区分重启，属已知限制）。CLI 最多 3 次尝试，重试沿用同一 `clientMsgId` 与已收到的 `sessionId`。
-- `sessionId` 恢复：先 `resumeSession(id)` 恢复持久化历史，失败才创建同 id 新会话；不能用 `session(id).run()` 直接续聊（会得到无上下文会话）。
-- provider 换配置：M0 用 `@deepseek-ai/dsh-llm-pi-ai` 的 `openai-completions` 路由；当前 profile 与 gateway 默认值都是 `opencode-go` → `https://opencode.ai/inference/go/openai/v1`，模型 `deepseek-v4.1-flash`，key 从 `OPENCODE_API_KEY` 读取；`MARVIS_PROVIDER` / `MARVIS_MODEL` 可覆盖。gateway / 插件代码不含 provider 分支。启动时读取仓库根 `.env`，已有环境变量优先。
-- workspace 统一：pnpm 把 package script 的 cwd 设为 `apps/gateway`，而 dsh turn 的 cwd 是仓库根；gateway 启动时若 `MARVIS_WORKSPACE` 未设置则设为仓库根，保证 `file_read` 的 `workspaceRoot` 与 dsh cwd 一致（否则相对路径会解析到 `apps/gateway`）。
-- 预算停止优先：一次 turn 同时出现 `budget:*` 停止与 attempt 失败时，响应仍是 429 `budget_exceeded`，失败信息放 `detail`，不映射成 502。
+| 路由 | 形态 |
+|---|---|
+| `POST /api/v1/chat` | JSON `{sessionId, finalResponse, finishReason}`；预警附 `warning` |
+| `POST /api/v1/chat/stream` | SSE `session` / `notification` / `budget.warning` / `budget.exceeded` / `done` / `error` |
+| 请求体 | `{text, sessionId?, clientMsgId?, extraBudget?}`；`text` 非空；`sessionId` 限 `[A-Za-z0-9._-]{1,200}`，`clientMsgId` 限 `[A-Za-z0-9._:-]{1,200}` |
 
-实测（2026-11-27，真实 provider）：L1 `file_read` 成功读回文件；L2 / L3 在无 approval 服务时 fail-closed；step 预算 8/8 停止；token 预检与成功 message 超限停止；mid-turn kill 后 resume 回答出上一轮口令；TCP 断流后 CLI 同 `clientMsgId` 重连，会话仍只有 1 个 turn（2,602 tokens）。缺 key 的失败 turn 也验证过：同 id 重试不增长日志、换 id 才增长、流式 attach 返回 `session` + `error`。
+**职责边界**
 
+| 组件 | 拥有 | 不拥有 |
+|---|---|---|
+| gateway | turn 宿主、幂等窗口、RunGate、日账本、directive、结果映射 | 模型循环、预算拦截、会话正文 |
+| dsh | agent loop、事件日志、工具执行 | 跨 session 预算、HTTP |
+| budget-guard | loop 内检查与停止 | 日账本、预警传输 |
+| CLI / Web | 展示、重连 | 共享状态写入 |
+
+gateway 存在的理由：CLI 可断可多开，但 turn 只能有一个宿主；账本与幂等要求单写者。
+
+**一轮时序**
+
+```text
+CLI                gateway                              dsh / budget-guard
+ │ POST /chat        │                                      │
+ ├──────────────────>│ 1 validate                           │
+ │                   │ 2 clientMsgId hit? ──yes──> attach ──┼──> wait same outcome
+ │                   │ 3 session busy? ──yes──> 409         │
+ │                   │ 4 session(id): resume-first          │
+ │                   │ 5 gate.enter: mark busy, queue       │
+ │                   │ 6 turns.begin(clientMsgId)           │
+ │                   │ 7 await lock → budget.prepare        │
+ │                   │      scan logs + pending             │
+ │                   │      write directive ───────────────>│ turn/start: read once
+ │                   │ 8 session.run ──────────────────────>│ loop: pre-step check
+ │                   │<──────────────── session events ─────┤ stop → turn/end hook:budget:*
+ │                   │ 9 record(events) → pending           │
+ │                   │    turn/end → 429 / 502 / 200        │
+ │<── SSE/JSON ──────┤ 10 finally: settle, clear, release   │
+```
+
+**RunGate**
+
+```text
+A: [lock]──run──────────[release]
+B:        queue─────────[lock]──run──[release]
+same session, second request → 409 session_busy（不排队）
+```
+
+日账本不是实时预留；并发 run 会基于同一快照判断 → 合计超支。M0 全局串行，吞吐 1；M1 预算预留后放开。
+
+**TurnRegistry**
+
+`Map<clientMsgId, Entry>`；Entry = `{sessionId, outcome: Promise, settledAt}`。
+
+| 情况 | 行为 |
+|---|---|
+| 首个 id | `begin()` 建 owner，执行 run |
+| 同 id 重试（进行中） | attach，等同一个 outcome，不 run / 不记账 |
+| 同 id 重试（已结束） | 立即返回 outcome；流式只补 `session` + 终态帧 |
+| 同 id 换 sessionId | 409 `client_msg_in_use` |
+| 无 clientMsgId | 不去重 |
+| gateway 重启 | 窗口丢失，同 id 当新 turn |
+
+- settle 只生效一次；`finally` 兜底，防 promise 悬挂；结束后保留 5 分钟，`get` / `begin` 时清理。
+- 流式 attach 不重放中间事件：只补 `session` + `done` / `budget.exceeded` + `error` / `error`。
+- CLI 只在收到 `session` 帧后重试（最多 3 次，同 id / 同 sessionId）；无法区分重启，属已知限制。
+
+**预算 / provider / workspace**
+
+- 预算：gateway 算账 + 写 directive + 映射停止；插件 loop 内执行。字段与时序见 [`budget-guard.md`](budget-guard.md) §4 / §5。
+- 预算停止优先：`budget:*` + attempt 失败 → 429，失败进 `detail`。
+- provider：默认 `opencode-go`（pi-ai / OpenAI-compatible）→ `deepseek-v4.1-flash`；`MARVIS_PROVIDER` / `MARVIS_MODEL` 可覆盖。
+- 启动：读仓库根 `.env`；`MARVIS_WORKSPACE` 默认仓库根。
+- 证据：[`M0-RETRO.md`](../M0-RETRO.md)；工具权限：[`tools.md`](tools.md)。
 
 ## 4. 认证与安全
 
@@ -260,6 +320,7 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-11-27：v0.4，补 M0 机制说明：gateway 职责、一轮调用顺序、RunGate 全局串行与同 session 409、TurnRegistry 的 owner / attach / settle / TTL / 重启边界；实测证据移到 [`M0-RETRO.md`](../M0-RETRO.md)。
 - 2026-11-27：M0 当前实现入档：`/api/v1/chat` + `/chat/stream` 的 `clientMsgId` 幂等（TurnRegistry，owner / attach，5 分钟窗口，409 `client_msg_in_use`）、`sessionId` 先 resume 后新建、opencode-go（pi-ai，OpenAI-compatible）provider 配置、预算停止优先于 attempt 失败（`detail` 字段）；明确 gateway 重启会丢幂等窗口。
 - 2026-11-25：gateway / cli / web / infra 对齐。决定：本地优先、云就绪；v1 入口 CLI + Web；Hono 薄 BFF；SSE + JSON-RPC；单用户 auth（local / password）；2 张投影表；Docker + Caddy；不用开源网关产品（Kong / LiteLLM / Open WebUI / Keycloak）；IM / 移动端延后。
 - 2026-11-25：profile-serve 边界对齐（v1.x）：本地 stdio MCP 先行、`sensitive` 不返回、scope token、4 个只读 tool；备份路径统一为数据目录下 `backups/`。

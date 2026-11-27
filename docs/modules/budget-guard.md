@@ -1,7 +1,7 @@
 # budget-guard · 预算守卫
 
 > M0 第一个自研 dsh 插件。边界、口径、状态机、配置与验收。
-> 状态：v0.9（2026-11-27，真实 provider 下三条停止路径验证）。
+> 状态：v0.10（2026-11-27，补日账本 / directive 机制说明；真实 provider 下三条停止路径已验证）。
 
 ## 1. 边界
 
@@ -100,7 +100,7 @@ marvis chat --session session-... --extra-steps 4 --extra-minutes 5 --extra-toke
 | dsh agent-loop（本地） | README 明确没有内置 turn budget；要求从 `agent/pre-step` / `agent/turn-stopping` 等生命周期扩展点实现 | 自研插件是正确位置；不碰内核 |
 | dsh token-meter（本地） | `contextPressure.projectedTokens` 是下一请求 prompt 投影；`measure().totalTokens` 是请求+响应压力；`deriveTurnTokenUsage` 精确到 attempt，重试计费 | token 预检用 `projectedTokens`（只算输入），不要用 `measure().totalTokens`；日账本按 attempt 累加 |
 | dsh llm-retry（本地） | 正常模式 5 次重试，重试在同一 open turn 内重跑同一 step，每次重试都是计费请求；取消会中止 backoff | step 预算不因重试增加；token 预算必须含重试；`agent.cancel` 能打断重试（待验证） |
-| dsh compaction（本地） | 上下文压力阈值默认 0.8；摘要是一次额外 LLM 调用，`compaction/summary.usage` 可选；直接 `ctx.llm.stream()` 不产生 `assistant/message` | 日账本要计 `compaction/summary.usage`；`agent/pre-step` 监听用 `{ prepend: true }` 固定预算检查在压缩前（进程内验证待做） |
+| dsh compaction（本地） | 上下文压力阈值默认 0.8；摘要是一次额外 LLM 调用，`compaction/summary` 事件的 `usage` 可选；直接 `ctx.llm.stream()` 不产生 `assistant/message` | 日账本要计 `compaction/summary` 的 `usage`；`agent/pre-step` 监听用 `{ prepend: true }` 固定预算检查在压缩前（进程内验证待做） |
 | dsh timeout（本地） | `deadline` 只发信号，调用方自己终止；`timeoutOf` 区分本地超时与上游取消 | 定时器到点必须调用 `agent.cancel`，不能只 race promise；用 `{kind:'hook', reason}` 区分预算与用户取消 |
 
 **结论**：三家都没有可直接照搬的「turn 级三预算」：Claude Code 的 `maxTurns` 只覆盖 print/SDK，不覆盖交互模式；Codex 没有 turn 预算；dsh 没有内置预算，本地安装树里也没有现成的 budget/quota 插件（只有 token-meter / llm-retry / timeout / compaction 这些原语）。共同点是——预算必须在 agent loop 内执行、停止原因必须结构化、重试/压缩都要计入成本。M0 因此采用「3 个预算 + 2 个触发点 + gateway 预警」；token 采用两段式（输入预检 + 事后结算）；M1 加价格表，M2 加压缩记账。
@@ -167,27 +167,79 @@ idle
 - 实现（2026-11-27）：每日 token 预警在 `prepare` 后立即发（SSE 首条 `budget.warning`；非流式成功响应带 `warning` 字段）；step / time 预警在 turn 内由 gateway 观察 `step/start` 与 80% 墙钟定时器发出；都不停止。预警去重状态只在 gateway 内存，重启后可能重复一次。
 - `used` 口径：steps 取本轮 `step/start` 事件数；time 取本轮 `turn/start` → `turn/end` 的毫秒差；tokens 取 directive 的 `dailyUsedTokens` 快照 + 本轮 `record` 记账值（可能超过 `limit`，属有界超支）。
 
-### 每日账本（gateway）
+### 每日账本与 directive（gateway）
+
+**分工**
+
+| 角色 | 拥有 | 不拥有 |
+|---|---|---|
+| gateway | 日账本、生效上限、预警、directive 写 / 删 | loop 内拦截 |
+| budget-guard | `turn/start` 读快照；pre-step / attempt / message / compaction 检查与停止 | 扫描日志、写账本、UI |
+
+一句话：**gateway 算账，插件刹车**；directive 是两者之间的一次性快照。
+
+**一轮时序**
 
 ```text
-每轮 run 前（拿到全局锁之后）：
-    扫描当日 session 日志 -> scannedUsed
-    dailyUsed = scannedUsed + 尚未落盘的 result events
-    写 directive（dailyUsed / limits / dailyResetAt）
-run 结束后：
-    result.events 进入 pending（只用于补 200ms 持久化窗口）
-    下一轮扫描命中同一 (sessionId, seq) 时丢弃 pending，避免重复计数
-80% 阈值：prepare 算完 dailyUsed 后发一次 budget_warning(tokens)，每天最多一次（gateway 发，插件不发）
+request
+  │
+  ▼
+[RunGate 拿锁]                  ← 排队期间不写，避免 directive 先过期
+  │
+  ▼
+prepare()
+  ├─ scan $DSH_HOME/sessions/**/session.v4.jsonl（当日）
+  ├─ + pending（已发生、可能未落盘）
+  ├─ dailyUsedTokens
+  ├─ limits = base + extra（超硬上限 → 400）
+  └─ write directive（budget/directives/<id>.json，tmp + rename）
+  │
+  ▼
+dsh turn/start → plugin 读一次 directive
+  │
+  ▼
+agent loop → pre-step / attempt / message / compaction 检查
+  │
+  ▼
+record(result.events) → pending（turnTokens 供 429 展示）
+  │
+  ▼
+finally: delete directive, release
 ```
 
-- 计数口径：每次计费 attempt 一次；同一 attempt 只会以 `assistant/message` 或 `assistant/attempt` 之一落账；`compaction/summary.usage` 单独计入。usage 缺失记 `usage_missing`，不按 0 静默处理。
-- **M0 用「每轮扫描 + pending 覆盖」而不是进程内增量账本**：扫描天然幂等，重启 / 崩溃 / 漏事件都能自愈；pending 只补 dsh 持久化批量写（200ms）尚未落盘的 result events，按 `(sessionId, seq)` 去重。代价是每轮 O(当日事件数)，单用户 M0 可接受；M1 加索引 / 持久账本。
-- 日账本由 gateway 独占写入；插件只读 directive；turn 结束后 gateway 按实际 attempt 入账（不把投影当账单）。
-- 重启后从 `$DSH_HOME/sessions/**/session.v4.jsonl` 重建，不新增 SQLite；M0 全量扫描当日，M1 加索引。
-- 日界：本地系统时区的自然日；`dailyResetAt` 为次日 00:00；事件时间以 `event.time` 为准。跨午夜 turn：插件在 `pre-step` 检测 `now >= dailyResetAt` 后把 `dailyUsed` 视为 0，gateway 下一轮 directive 重新给账本。
-- 预警去重状态在 gateway 内存；M0 重启后可能重复预警一次，M1 持久化。
-- M0 gateway 全局串行化 `run()`（单用户，同一时刻只有一个 run 在花日预算）；同一 session 并发请求返回 409。M1 改成预算预留 + 实时账本，再允许多 session 并发。实现：`RunGate` 单进程队列；session 进入队列即占用，同 session 第二个请求立即 409 `session_busy`（不排队）。
-- M0 不处理 fork / seeded session 的继承事件去重；当前 gateway 不 fork，M1 若开放 fork 需按 `inheritedEventCount` 跳过继承前缀。
+**日账本计什么**
+
+| 事件 | usage 来源 | 备注 |
+|---|---|---|
+| `assistant/message` | `data.usage` | 成功 step |
+| `assistant/attempt` | stream 最后一个 usage chunk | 失败 / 重试 |
+| `compaction/summary` | `data.usage` | 压缩摘要 |
+
+- 同一 attempt 只会以 message 或 attempt 之一落账；usage 缺失 / 坏行 / 不可读文件都计数并告警，不静默。
+- 日界 = 本地自然日，按 `event.time`；跨午夜由 `pre-step` 归零，下一轮 directive 重给快照。
+- 按实际 attempt 入账，不拿投影当账单（预检只挡输入必超，输出在响应后才知道）。
+
+**pending 覆盖层**
+
+```text
+磁盘扫描 key ─┐
+              ├─ 合并 → dailyUsedTokens
+pending key ──┘
+下次 prepare：扫描命中同一 key → 删 pending（磁盘为准）
+```
+
+- dsh 日志约 200ms 批量落盘；pending 只补这段窗口，不写盘、不跨重启。
+- key = `sessionId:seq`（无 seq 用 time）。
+
+**为什么这样选**
+
+| 选择 | 原因 | 代价 |
+|---|---|---|
+| 每轮扫描，不做进程内增量 | 幂等自愈：重启 / 崩溃 / 漏事件不漂移 | O(当日事件数)，M0 单用户可接受 |
+| RunGate 全局串行 | 账本非实时预留，并发会基于同一快照超支 | 吞吐 1，M1 预留后放开 |
+
+- M0 日账本不写 SQLite；[`gateway.md`](gateway.md) §5 的 `usage_daily` 是 v1 投影。
+- M0 不处理 fork / seeded 继承前缀；当前 gateway 不 fork。
 
 ## 5. 数据模型
 
@@ -209,12 +261,9 @@ run 结束后：
 }
 ```
 
-- `expiresAt = issuedAt + maxTurnMs + directiveGraceMs`（gateway 写入时计算，默认 grace 60s）；插件只比较 `expiresAt`，在 `turn/start` 读一次，turn 中途不重读。
-- gateway 在获得全局 run 锁之后、调用 `run()` 之前写 directive；`finally` 删除；排队期间不写，避免 `expiresAt` 过期。
-- 插件忽略缺失 / 过期 / 损坏 / 超硬上限的 directive，改用默认值并记 `budget_directive_missing`；硬上限在插件侧再校验一次，防止篡改或损坏的文件放大预算。
-- `dailyUsedTokens` 是 turn 开始前的快照；本轮用量由插件累加，避免与 gateway 日账本重复计数。
-- 同一 session 的并发请求在 gateway 串行化（M0 返回 409）；M0 另做全局 run 串行化（见 §4），避免多个 session 同时花同一份日预算。
-- directive 不含密钥、不写模型可见内容。
+- 字段语义：`dailyUsedTokens` 是 turn 开始前的快照；本轮用量由插件累加，避免与 gateway 日账本重复计数。`expiresAt = issuedAt + maxTurnMs + directiveGraceMs`（默认 grace 60s）；插件在 `turn/start` 读一次，只比较 `expiresAt`。
+- 插件的校验：缺失 / 过期 / 损坏 / 超硬上限一律回退默认值并记 `budget_directive_missing`；硬上限在插件侧再校验一次，防止文件被篡改放大预算。
+- 写入 / 删除时机与失败处理见 §4；directive 不含密钥、不写模型可见内容。
 
 ### 插件配置（profile patch）
 
@@ -240,7 +289,7 @@ run 结束后：
 - **gateway**：预算策略所有者、日账本、预警、CLI 参数校验、directive 写入、M0 全局 run 串行化；不直接调用 dsh 内部 API。
 - **dsh runtime**：提供 `agent/pre-step`、`session/event`、`sessionProjections`（`contextPressure` 投影）；插件不改内核。
   - `dsh-llm-retry`：重试在同一 step 内产生多个 attempt；step 预算不增加，token 预算计入每次 attempt；`agent.cancel` 会中止 backoff / 重试。
-  - `dsh-compaction-basic`：摘要调用计入日账本（`compaction/summary.usage`）；budget-guard 的 `agent/pre-step` 用 `prepend` 排在压缩之前，避免接近上限时先发生一次压缩调用。
+  - `dsh-compaction-basic`：摘要调用计入日账本（`compaction/summary` 事件的 `usage`）；budget-guard 的 `agent/pre-step` 用 `prepend` 排在压缩之前，避免接近上限时先发生一次压缩调用。
 - **cli**：解析 `--session` / `--extra-*`，交给 gateway（接口形状见 [`gateway.md`](gateway.md) §3）；显示 `budget.warning` / `budget.exceeded`；不自己算预算。
   - `budget_exceeded` 退出码 3；其它错误 1；成功 0。
   - gateway error 带 `code` / `budget` / `hint`，CLI 不解析自然语言。
@@ -292,13 +341,14 @@ run 结束后：
 **仍未验证**
 
 - 失败 attempt 的 cancel / replay：provider refusal 未稳定复现。
-- `compaction/summary.usage` 与 prepend 顺序：compaction 属 M2，真实触发 NOT VERIFIED。
+- `compaction/summary` 的 `usage` 与 prepend 顺序：compaction 属 M2，真实触发 NOT VERIFIED。
 - `assistant/attempt` 重试时最后一个 usage chunk 的完整性。
 - provider 单请求超时 / in-flight cancel；第二个 provider 的实际切换。
 - 时间预算 100% 停止（10 分钟）未单独演练；步数 / token 已覆盖。
 
 ## 8. 变更记录
 
+- 2026-11-27：v0.10，补「每日账本 + directive」机制说明：职责分工、一轮 8 步时序、pending 覆盖层、计数口径、为什么扫描而非进程内累加；directive 数据模型去重。
 - 2026-11-27：v0.9，真实 provider（opencode-go / `deepseek-v4.1-flash`）实测：step 8/8 停止、token 预检停止、成功 message 超限后下一步停止（超支 84）、真实 usage 入账、mid-turn kill 后 resume；失败 attempt / compaction / 时间预算仍未验证。
 - 2026-11-27：v0.8，预算停止优先于 attempt 失败：同时出现 `budget:*` 与 provider 错误时仍返回 429 `budget_exceeded`，失败信息放 `detail`（流式同理）；gateway 单测覆盖非流式 / 流式两条路径。
 - 2026-11-27：v0.7，预警 / 临时加预算 / 串行化落地：每日 token 80% 预警（prepare 后发一次，每天一次）、turn 内 step / time 预警（SSE）；`extraBudget` + `resolveLimits`（超硬上限 400，不截断）；`budget.exceeded` 补 `used` / `limit` / `resetsAt`；CLI `--session` / `--extra-*` 与退出码 3；`RunGate` 全局 run 串行化 + 同 session 409 `session_busy`。

@@ -1,79 +1,167 @@
-# M0 复盘 · 骨架
+# M0 复盘 · 学习与面试
 
-> 2026-11-27。证据来自真实 provider（opencode-go / `deepseek-v4.1-flash`）本机运行；合成账本单独标注。`pnpm typecheck` / `lint` / `test` 通过（154 tests / 12 files）。
+> 只记需要记住的模型、流程、原因和面试讲法；规范细节见 `modules/*.md`。
 
-## 结论
+## 1. 一页链路
 
-M0 可收口：①③⑤完整，②部分（只实测 opencode-go，未切换第二个 provider），④安装已验证、卸载本次未重跑。目标不是功能，是地基形状：**日志是真相、预算在 loop 内、权限 fail-closed、重连认领同一 turn、重启能恢复**。
+```text
+CLI / Web
+   │ HTTP / SSE
+   ▼
+gateway（单进程）
+   ├─ TurnRegistry   幂等：clientMsgId
+   ├─ RunGate        串行：一次一个 run
+   ├─ BudgetLedger   日账本：扫描 + pending
+   └─ directive ─────────────┐
+   ▼                         │ 快照
+dsh agent loop ◄──── budget-guard（loop 内刹车）
+   ├─ session JSONL（真相）
+   └─ marvis-tools（L1 / L2 / L3）
+```
 
-## 闭环卡
+配置：`.env`（key）→ profile（provider）→ `MARVIS_WORKSPACE`（cwd）→ `DSH_HOME`（数据）。
 
-### 1 · 预算守卫
+## 2. 核心对象
 
-**证据**：真实模型 `budget.warning` steps 7/8（0.875）→ `budget.exceeded` 8/8，`turn/end = hook:budget:steps`，本轮 14,304 tokens；合成 300k 账本后，token 预检在 provider 调用前停；299k + 真实 message 1,084 = 300,084，当前 step 收尾、下一步停（超支 84）。
-
-**STAR**：Agent 工具循环会多次调用模型（S）→ 不改 dsh 内核做三档预算（T）→ 插件挂 `agent/pre-step`，`agent.cancel` + reject，gateway 写 directive / 日账本（A）→ 真实模型下三条停止路径都落成结构化 `turn/end` 与 429（R）。
-
-**观察**：Agent 的差异化正在从「模型多聪明」转向「失控时能不能刹车」；预算、权限、恢复是基础设施，不是 prompt。
-
-### 2 · 断线重连
-
-**证据**：TCP 代理 3 秒断开首个连接；CLI 打印 `reconnecting (1/3)`，同 `clientMsgId` attach；会话仍只有 1 个 `turn/start`、1 个 `assistant/message`，usage 2,602，exit 0。缺 key 的失败 turn 也验证过：同 id 重试日志 14 → 14，换 id 才 14 → 19。
-
-**STAR**：SSE 会断，重发会重复执行（S）→ 断线恢复且服务端最多执行一次（T）→ 客户端稳定 `clientMsgId`，gateway `TurnRegistry` 做 owner / attach，owner 断开后 turn 继续跑（A）→ 真实断流下只产生一个 turn（R）。
-
-**观察**：Agent 请求不是无状态 HTTP，而是长事务；`clientMsgId` 是 Agent 时代的 request id，会话日志 + turn registry 是最小事务日志。
-
-### 3 · 工具权限
-
-**证据**：真实模型 L1 `file_read` 成功并落 `allowed` 审计；L2 `memory_note` / L3 `web_search` 被拒并落 `no-approval-service`，notes 未创建、搜索未出网。演练还暴露 workspace 不一致：pnpm 在 `apps/gateway` 跑脚本，dsh cwd 是仓库根，`file_read` 相对路径解析错，模型改用 `pwsh`；已统一 `MARVIS_WORKSPACE`。
-
-**STAR**：工具分读 / 写 / 出本机（S）→ 权限落到 runtime，缺失审批不能静默降权（T）→ `defineTool` + `ToolPolicy.authorize` + `ctx.get('approval')`，缺失即抛错（A）→ 真实模型下 L1 放行、L2/L3 fail-closed（R）。
-
-**观察**：「模型会听话」不是安全边界；fail-closed 把缺失依赖变成可见故障，审计流是后续合规的基础。
-
-### 4 · 崩溃恢复
-
-**证据**：turn 中途 kill gateway；重启 `resumeSession` 恢复历史，dsh 先补 `turn/end {kind:"interrupted"}`，模型回答出上一轮口令 `PURPLE-RHINO-WEDNESDAY`。
-
-**STAR**：进程会崩（S）→ 崩溃后恢复上下文且不重复执行（T）→ JSONL 事件日志做真相，持久化 id 先 resume、失败才新建（A）→ 口令回忆成功（R）。
-
-**观察**：Event sourcing 在 Agent 里不是架构炫技，是用户体验；日志同时是记忆、审计、恢复点和记忆提取的原料。
-
-## 证据表
-
-| 项 | 证据 | 状态 |
+| 对象 | 一句话 | 记住 |
 |---|---|---|
-| 真实对话 / usage | 首轮 1,090 tokens 入账 | 已验证 |
-| step 停止 | 8/8，`hook:budget:steps` | 已验证 |
-| token 预检 | provider 前停，无 `step/start` | 已验证 |
-| message 超限 | 300,084 / 300,000，超支 84 | 已验证 |
-| L1/L2/L3 | 成功 + 两次 fail-closed | 已验证 |
-| kill → resume | 口令回忆成功 | 已验证 |
-| CLI 重连 | 1 turn，2,602 tokens，exit 0 | 已验证 |
-| 第二个 provider | 未配置 / 未切换 | NOT RUN |
-| compaction | 真实触发未复现（M2） | NOT VERIFIED |
-| 失败 attempt / 时间预算 | refusal 未复现；10 分钟未演练 | NOT RUN |
+| turn | 一次用户输入 | 一个 turn 含多个 step |
+| step | 一次模型请求准备单位 | 步数预算按 step；重试不加 |
+| attempt | 一次实际模型调用 | token 按 attempt；重试也计费 |
+| directive | gateway 写给插件的预算快照 | turn 开始读一次 |
+| 日账本 | 当日所有 session 的计费 token | 扫描 + pending |
+| TurnRegistry | `clientMsgId` 幂等窗口 | owner / attach；进程内 |
+| RunGate | 全局 run 串行队列 | 同 session 第二个 409 |
+| session JSONL | 事件真相 | 恢复 / 审计 / 记忆原料 |
 
-## 面试问答（5 问）
+会话事件顺序：
 
-**Q1 为什么预算放 dsh 插件，不放 gateway？**
-工具循环在 dsh 内，只有 `agent/pre-step` 能在下一次模型调用前拦住；gateway 看的是事后账单。追问：prompt 约束？模型可以忽略，预算必须是代码。
+```text
+turn/start → step/start → assistant/message（成功）
+                         └ assistant/attempt（失败 / 重试）
+             compaction/summary（压缩摘要，另计）
+           → turn/end（reason）
+```
 
-**Q2 token 预算为什么两段式？**
-预检只挡「下一请求输入必超」；失败 attempt 立即停；成功 message 让当前 step 收尾、下一步停。代价是有界超支（本次 84），好处是不切断已流式输出的回答。
+## 3. 一轮请求
 
-**Q3 断线重连怎么保证不重复执行？**
-稳定 `clientMsgId` + owner/attach；重试不再 `run()`，流式只补 `session` + 终态帧。追问：gateway 重启？进程内窗口会丢，同 id 可能变新 turn，已知限制，下一步持久化。
+```text
+CLI                gateway                         dsh / plugin
+ │ POST              │                               │
+ ├──────────────────>│ validate                      │
+ │                   │ clientMsgId hit? → attach     │
+ │                   │ session busy? → 409           │
+ │                   │ session(id): resume-first     │
+ │                   │ gate.enter → queue            │
+ │                   │ turns.begin                   │
+ │                   │ await lock → budget.prepare   │
+ │                   │   scan + pending → directive ─┼─> turn/start 读一次
+ │                   │ session.run ─────────────────>│ loop
+ │<── SSE ───────────┤ record / map result           │
+ │                   │ finally: clear + release      │
+```
 
-**Q4 为什么先 resume？**
-`session(id)` 不恢复历史，`resumeSession(id)` 才会；直接 `session(id).run()` 会得到无上下文会话。追问：resume 失败？只有历史缺失才 fallback，其它错误 M1 要区分。
+记忆点：**HTTP 请求 → 受管 turn**；断线不会取消 turn，重试只 attach。
 
-**Q5 你怎么证明它能用？**
-真实 provider 下做可复现 drill：warning 7/8、stop 8/8、token 超支 84、口令回忆、断流后仍 1 个 turn；再加 154 个测试。未验证项主动列出。
+## 4. 预算与 directive
 
-## 未验证 / 下一步
+```text
+三档：
+steps  8 / turn       pre-step step > 8 ? stop
+time   10 min / turn  timer 到点 ? stop
+tokens 300k / day     pre-step 输入必超 ? stop
+                      attempt 失败后实际超 ? stop
+                      message 成功后实际超 ? 收尾，下一步停
+```
 
-- 未验证：compaction（M2）、失败 attempt / refusal、真实 approval 服务（M3）、第二个 provider、时间预算 100%、gateway 重启 + 重试的重复窗口。
-- 下一步：持久化 turn registry / 幂等窗口；启动时校验 workspace / provider / profile；接 approval 服务；M1 会话索引 / Web / auth / Docker / CI。
-- 把本次 drill 固化成可选的回归脚本，防止 M1 改坏地基。
+```text
+prepare: scan 当日 JSONL + pending → dailyUsed → write directive
+run:     plugin 读一次 → loop 内 cancel + reject
+record:  result.events → pending
+finally: delete directive
+```
+
+- 80% 预警由 gateway 发；插件只管 100% 停止。
+- 有界超支：预检只挡输入，输出响应后才知道。
+
+## 5. 断线与恢复
+
+```text
+断线：
+CLI ──id=abc──> gateway（owner）──run──> dsh
+CLI ──id=abc──> gateway.attach ──> same outcome
+                  └ 只补 session + 终态帧
+
+崩溃：
+kill → JSONL 保留 → 重启 → resumeSession → 补 turn/end interrupted
+```
+
+| 情况 | 结果 |
+|---|---|
+| 同 id 进行中 | attach，不第二次 run |
+| 同 id 已结束 | 返回缓存 outcome（5 分钟） |
+| 同 id 换 session | 409 |
+| gateway 重启 | 窗口丢失 → 可能新 turn |
+
+## 6. 工具权限
+
+| 级别 | 例子 | 行为 |
+|---|---|---|
+| L1 读 | `file_read` | 自动 + 审计 |
+| L2 写 | `memory_note` | 必须 approved；无审批 fail-closed |
+| L3 出本机 | `web_search` | 必须 approved；无审批 fail-closed |
+
+## 7. 为什么这样设计
+
+| 决策 | 原因 | 代价 |
+|---|---|---|
+| 预算放插件 | 只有 loop 内能拦住下一次调用 | 需要 directive 交接 |
+| directive 用文件 | 单向快照，插件不写账本 | 过期 / 残留要处理 |
+| 日账本每轮扫描 | 幂等自愈 | O(当日事件数) |
+| RunGate 串行 | 账本非实时预留，避免并发超支 | 吞吐 1 |
+| TurnRegistry 内存 | M0 单进程，5 分钟够重连 | 重启丢窗口 |
+| 工具 fail-closed | 缺依赖变可见故障 | L2 / L3 无审批不可用 |
+| resume-first | `session(id)` 不恢复历史 | 失败要 fallback |
+
+**如果重造**
+
+- 先定 turn / step / attempt 与事件日志读取，再写路由；否则恢复和预算都要返工。
+- 启动时统一 workspace / provider / `.env` 并 fail fast；cwd 问题往往到真实工具调用才暴露。
+- 幂等窗口按可替换接口设计，或直接持久化；内存版只能覆盖单进程重连。
+
+## 8. 易错点
+
+| 容易误解 | 实际 |
+|---|---|
+| `session(id)` 等于恢复 | 不是；要 `resumeSession` |
+| 预算停止是 provider 错误 | 不是；本地策略，429 + `detail` |
+| 重试就是再发一次 | 不是；同 `clientMsgId` attach |
+| pnpm cwd 就是 dsh cwd | 不是；启动统一 `MARVIS_WORKSPACE` |
+| message 超限立刻切断 | 不是；当前 step 收尾，下一步停 |
+
+## 9. 怎么讲（面试）
+
+**30 秒版**：M0 把 dsh 会话日志、预算插件、gateway、CLI 串成可恢复链路——turn 由 gateway 托管，预算在 loop 内用 `pre-step` + `cancel` 强制执行，断线用 `clientMsgId` 认领同一 turn，重启用 `resumeSession` 恢复上下文。
+
+| 追问 | 一句话回答 |
+|---|---|
+| 为什么预算放插件？ | 只有 `agent/pre-step` 能在下一次模型调用前拦住；gateway 只看事后账单。 |
+| token 为什么两段式？ | 预检挡输入必超；失败 attempt 立即停；成功 message 收尾后下一步停，避免切断已流式输出。 |
+| 断线怎么不重复？ | 同 `clientMsgId` owner / attach；重试不 `run()`，只等同一个 outcome。 |
+| 为什么先 resume？ | `session(id)` 只拿句柄；`resumeSession` 才回放历史。 |
+| 工具为什么 fail-closed？ | 缺 approval 自动放行等于静默降权；拒绝才是可见故障。 |
+| 为什么全局串行？ | 日账本不是实时预留，并发会基于同一快照超支。 |
+| 为什么每轮扫描账本？ | 幂等自愈；pending 只补 200ms 未落盘窗口。 |
+| 怎么证明？ | 真实 provider drill：预警、停止、超支 84、口令恢复、断流后 1 个 turn；加自动化测试。 |
+
+未验证：compaction、失败 attempt / refusal、真实 approval、第二个 provider、时间预算 100%、gateway 重启窗口。
+
+**关联翻阅本**：§06 一次请求流程；§05 Checkpoint；§02/04 上下文爆炸与压缩；§73–80 Coding Agent 与 Harness。
+
+## 10. 记忆锚点
+
+- 日志是真相。
+- 预算在 loop 内。
+- 权限 fail-closed。
+- 重连认领同一 turn。
+- 重启先 resume。
