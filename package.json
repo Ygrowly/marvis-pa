@@ -9,7 +9,7 @@
   },
   "scripts": {
     "gateway": "pnpm --filter @marvis/gateway dev",
-    "cli": "pnpm --filter @marvis/cli dev --",
+    "cli": "pnpm --filter @marvis/cli dev",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "lint": "biome check .",

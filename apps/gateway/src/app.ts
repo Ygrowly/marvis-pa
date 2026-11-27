@@ -14,11 +14,13 @@ import {
 import {
   type ChatHarness,
   type ChatResult,
+  type ChatSession,
   createHarness,
   extractFailure,
   resolveDshHome,
 } from './harness.js';
 import { RunGate } from './run-gate.js';
+import { type TurnOutcome, TurnRegistry } from './turn-registry.js';
 import { type BudgetKind, TurnWarnings } from './warnings.js';
 
 type RpcRequest = {
@@ -31,18 +33,21 @@ type ChatBody = {
   text: string;
   sessionId?: string;
   extraBudget?: ExtraBudget;
+  clientMsgId?: string;
 };
 
 type AppOptions = {
   harness?: ChatHarness;
   budget?: ChatBudget;
   gate?: RunGate;
+  turns?: TurnRegistry;
 };
 
 export function createApp(options: AppOptions = {}) {
   const harness = options.harness ?? createHarness();
   const budget = options.budget ?? new BudgetLedger({ dshHome: resolveDshHome(), logger: console });
   const gate = options.gate ?? new RunGate();
+  const turns = options.turns ?? new TurnRegistry();
   const app = new Hono();
 
   app.get('/api/v1/health', (c) =>
@@ -74,6 +79,12 @@ export function createApp(options: AppOptions = {}) {
     if (!body) {
       return c.json({ error: 'invalid_request' }, 400);
     }
+
+    const attached = attach(c, turns, body);
+    if (attached) {
+      return attached;
+    }
+
     const busy = checkBusy(c, gate, body.sessionId);
     if (busy) {
       return busy;
@@ -84,43 +95,37 @@ export function createApp(options: AppOptions = {}) {
     if (entered === null) {
       return c.json({ error: 'session_busy' }, 409);
     }
+    const turn = body.clientMsgId === undefined ? null : turns.begin(body.clientMsgId, session.id);
     const release = await entered;
+    let outcome: TurnOutcome | null = null;
 
     try {
       let prepared: BudgetPrepareResult;
       try {
         prepared = budget.prepare(session.id, body.extraBudget);
       } catch (error) {
-        if (error instanceof BudgetExtraError) {
-          return c.json({ error: 'budget_extra_exceeds_hard_cap', message: error.message }, 400);
-        }
-        return c.json({ error: 'budget_unavailable', message: errorMessage(error) }, 500);
+        const payload =
+          error instanceof BudgetExtraError
+            ? { error: 'budget_extra_exceeds_hard_cap', message: error.message }
+            : { error: 'budget_unavailable', message: errorMessage(error) };
+        outcome = {
+          sessionId: session.id,
+          status: error instanceof BudgetExtraError ? 400 : 500,
+          body: payload,
+        };
+        turn?.settle(outcome);
+        return c.json(payload, outcome.status as 400 | 500);
       }
 
-      try {
-        const result = await session.run(body.text);
-        const turnTokens = budget.record(session.id, result.events);
-        const failure = result.notifications
-          .map((notification) => extractFailure(notification))
-          .find((message): message is string => message !== null);
-
-        if (failure || result.finishReason === 'error') {
-          return c.json({ error: 'harness_error', message: failure ?? 'model turn failed' }, 502);
-        }
-
-        const stop = budgetStop(result.events);
-        if (stop) {
-          return c.json(budgetError(stop, prepared.directive, result.events, turnTokens), 429);
-        }
-
-        return c.json({
-          ...toChatResult(result),
-          ...(prepared.warning ? { warning: prepared.warning } : {}),
-        });
-      } catch (error) {
-        return c.json({ error: 'harness_error', message: errorMessage(error) }, 502);
-      }
+      const executed = await executeTurn(session, body.text, prepared, budget);
+      outcome =
+        executed.status === 200 && prepared.warning
+          ? { ...executed, body: { ...executed.body, warning: prepared.warning } }
+          : executed;
+      turn?.settle(outcome);
+      return c.json(outcome.body, outcome.status as 200 | 400 | 429 | 502);
     } finally {
+      turn?.settle(outcome ?? internalError(session.id));
       budget.clear(session.id);
       release();
     }
@@ -131,6 +136,12 @@ export function createApp(options: AppOptions = {}) {
     if (!body) {
       return c.json({ error: 'invalid_request' }, 400);
     }
+
+    const attached = attachStream(c, turns, body);
+    if (attached) {
+      return attached;
+    }
+
     const busy = checkBusy(c, gate, body.sessionId);
     if (busy) {
       return busy;
@@ -141,12 +152,13 @@ export function createApp(options: AppOptions = {}) {
     if (entered === null) {
       return c.json({ error: 'session_busy' }, 409);
     }
+    const turn = body.clientMsgId === undefined ? null : turns.begin(body.clientMsgId, session.id);
 
     return streamSSE(c, async (stream) => {
       let aborted = false;
-      let failure: string | null = null;
       let warnings: TurnWarnings | null = null;
       const writes: Promise<void>[] = [];
+      let outcome: TurnOutcome | null = null;
 
       stream.onAbort(() => {
         aborted = true;
@@ -171,12 +183,18 @@ export function createApp(options: AppOptions = {}) {
         try {
           prepared = budget.prepare(session.id, body.extraBudget);
         } catch (error) {
+          const payload =
+            error instanceof BudgetExtraError
+              ? { error: 'budget_extra_exceeds_hard_cap', message: error.message }
+              : { error: 'budget_unavailable', message: errorMessage(error) };
+          outcome = {
+            sessionId: session.id,
+            status: error instanceof BudgetExtraError ? 400 : 500,
+            body: payload,
+          };
+          turn?.settle(outcome);
           await Promise.all(writes);
           if (!aborted) {
-            const payload =
-              error instanceof BudgetExtraError
-                ? { error: 'budget_extra_exceeds_hard_cap', message: error.message }
-                : { error: 'budget_unavailable', message: errorMessage(error) };
             await stream.writeSSE({ event: 'error', data: JSON.stringify(payload) });
           }
           return;
@@ -191,48 +209,34 @@ export function createApp(options: AppOptions = {}) {
         );
         warnings.start();
 
-        try {
-          const result = await session.run(body.text, {
-            onNotification: (notification: HarnessNotification) => {
-              failure ??= extractFailure(notification);
-              if (notification.method === 'session.event') {
-                warnings?.onEvent(notification.params.event as { type?: unknown });
-              }
-              notify('notification', notification);
-            },
-          });
-          const turnTokens = budget.record(session.id, result.events);
-
-          await Promise.all(writes);
-          if (!aborted) {
-            const stop = budgetStop(result.events);
-            if (failure || result.finishReason === 'error') {
-              await stream.writeSSE({
-                event: 'error',
-                data: JSON.stringify({
-                  error: 'harness_error',
-                  message: failure ?? 'model turn failed',
-                }),
-              });
-            } else if (stop) {
-              const payload = budgetError(stop, prepared.directive, result.events, turnTokens);
-              await stream.writeSSE({ event: 'budget.exceeded', data: JSON.stringify(payload) });
-              await stream.writeSSE({ event: 'error', data: JSON.stringify(payload) });
-            } else {
-              await stream.writeSSE({ event: 'done', data: JSON.stringify(toChatResult(result)) });
-            }
+        outcome = await executeTurn(session, body.text, prepared, budget, (notification) => {
+          if (notification.method === 'session.event') {
+            warnings?.onEvent(notification.params.event as { type?: unknown });
           }
-        } catch (error) {
-          await Promise.allSettled(writes);
-          if (!aborted) {
+          notify('notification', notification);
+        });
+        turn?.settle(outcome);
+
+        await Promise.all(writes);
+        if (!aborted) {
+          if (outcome.status === 200 && outcome.result) {
             await stream.writeSSE({
-              event: 'error',
-              data: JSON.stringify({ error: 'harness_error', message: errorMessage(error) }),
+              event: 'done',
+              data: JSON.stringify(outcome.result),
             });
+          } else if (outcome.status === 429) {
+            await stream.writeSSE({
+              event: 'budget.exceeded',
+              data: JSON.stringify(outcome.body),
+            });
+            await stream.writeSSE({ event: 'error', data: JSON.stringify(outcome.body) });
+          } else {
+            await stream.writeSSE({ event: 'error', data: JSON.stringify(outcome.body) });
           }
         }
       } finally {
         warnings?.dispose();
+        turn?.settle(outcome ?? internalError(session.id));
         budget.clear(session.id);
         release();
       }
@@ -258,6 +262,97 @@ export function createApp(options: AppOptions = {}) {
   return app;
 }
 
+/** Run one turn and map it to the response shape shared by owners and reconnects. */
+async function executeTurn(
+  session: ChatSession,
+  text: string,
+  prepared: BudgetPrepareResult,
+  budget: ChatBudget,
+  onNotification?: (notification: HarnessNotification) => void,
+): Promise<TurnOutcome> {
+  try {
+    const result = await session.run(
+      text,
+      onNotification === undefined ? undefined : { onNotification },
+    );
+    const turnTokens = budget.record(session.id, result.events);
+    const failure = result.notifications
+      .map((notification) => extractFailure(notification))
+      .find((message): message is string => message !== null);
+
+    const stop = budgetStop(result.events);
+    if (stop) {
+      return {
+        sessionId: session.id,
+        status: 429,
+        body: budgetError(stop, prepared.directive, result.events, turnTokens, failure),
+      };
+    }
+    if (failure || result.finishReason === 'error') {
+      return {
+        sessionId: session.id,
+        status: 502,
+        body: { error: 'harness_error', message: failure ?? 'model turn failed' },
+      };
+    }
+
+    const chat = toChatResult(result);
+    return { sessionId: session.id, status: 200, body: { ...chat }, result: chat };
+  } catch (error) {
+    return {
+      sessionId: session.id,
+      status: 502,
+      body: { error: 'harness_error', message: errorMessage(error) },
+    };
+  }
+}
+
+/** Answer a retry of an in-flight or recently completed turn instead of starting another. */
+function attach(c: Context, turns: TurnRegistry, body: ChatBody) {
+  if (body.clientMsgId === undefined) {
+    return null;
+  }
+  const entry = turns.get(body.clientMsgId);
+  if (entry === undefined) {
+    return null;
+  }
+  if (body.sessionId !== undefined && body.sessionId !== entry.sessionId) {
+    return c.json({ error: 'client_msg_in_use' }, 409);
+  }
+  return entry.outcome.then((outcome) =>
+    c.json(outcome.body, outcome.status as 200 | 400 | 429 | 502),
+  );
+}
+
+function attachStream(c: Context, turns: TurnRegistry, body: ChatBody) {
+  if (body.clientMsgId === undefined) {
+    return null;
+  }
+  const entry = turns.get(body.clientMsgId);
+  if (entry === undefined) {
+    return null;
+  }
+  if (body.sessionId !== undefined && body.sessionId !== entry.sessionId) {
+    return c.json({ error: 'client_msg_in_use' }, 409);
+  }
+
+  return streamSSE(c, async (stream) => {
+    await stream.writeSSE({
+      event: 'session',
+      data: JSON.stringify({ sessionId: entry.sessionId }),
+    });
+    const outcome = await entry.outcome;
+    if (outcome.status === 200 && outcome.result) {
+      await stream.writeSSE({ event: 'done', data: JSON.stringify(outcome.result) });
+    } else if (outcome.status === 429) {
+      await stream.writeSSE({ event: 'budget.exceeded', data: JSON.stringify(outcome.body) });
+      await stream.writeSSE({ event: 'error', data: JSON.stringify(outcome.body) });
+    } else {
+      await stream.writeSSE({ event: 'error', data: JSON.stringify(outcome.body) });
+    }
+  });
+}
+
 function checkBusy(c: Context, gate: RunGate, sessionId: string | undefined) {
   if (sessionId !== undefined && gate.isBusy(sessionId)) {
     return c.json({ error: 'session_busy' }, 409);
@@ -277,15 +372,22 @@ async function readChatBody(c: Context): Promise<ChatBody | null> {
     return null;
   }
 
-  const { text, sessionId, extraBudget } = value as {
+  const { text, sessionId, extraBudget, clientMsgId } = value as {
     text?: unknown;
     sessionId?: unknown;
     extraBudget?: unknown;
+    clientMsgId?: unknown;
   };
   if (typeof text !== 'string' || text.trim().length === 0) {
     return null;
   }
   if (sessionId !== undefined && (typeof sessionId !== 'string' || !isSafeSessionId(sessionId))) {
+    return null;
+  }
+  if (
+    clientMsgId !== undefined &&
+    (typeof clientMsgId !== 'string' || !isSafeClientMsgId(clientMsgId))
+  ) {
     return null;
   }
   const extra = readExtraBudget(extraBudget);
@@ -297,6 +399,7 @@ async function readChatBody(c: Context): Promise<ChatBody | null> {
     text,
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(extra !== undefined ? { extraBudget: extra } : {}),
+    ...(clientMsgId !== undefined ? { clientMsgId } : {}),
   };
 }
 
@@ -326,11 +429,24 @@ function isSafeSessionId(value: string): boolean {
   return /^[A-Za-z0-9._-]{1,200}$/.test(value) && value !== '.' && value !== '..';
 }
 
+function isSafeClientMsgId(value: string): boolean {
+  return /^[A-Za-z0-9._:-]{1,200}$/.test(value);
+}
+
+function internalError(sessionId: string): TurnOutcome {
+  return {
+    sessionId,
+    status: 502,
+    body: { error: 'harness_error', message: 'turn ended without a result' },
+  };
+}
+
 function budgetError(
   stop: { readonly budget: BudgetKind },
   directive: BudgetDirective,
   events: readonly SessionEventLike[],
   turnTokens: number,
+  failure: string | null = null,
 ) {
   return {
     error: 'budget_exceeded',
@@ -339,6 +455,7 @@ function budgetError(
     limit: stopLimit(stop.budget, directive),
     ...(stop.budget === 'tokens' ? { resetsAt: directive.dailyResetAt } : {}),
     hint: budgetHint(stop.budget),
+    ...(failure === null ? {} : { detail: failure }),
   };
 }
 

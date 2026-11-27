@@ -157,7 +157,32 @@ function fakeHarness(onRun?: (sessionId: string) => void): ChatHarness {
 function budgetStopHarness(
   reason = 'budget:tokens',
   preamble: readonly Record<string, unknown>[] = [],
+  failure: string | null = null,
 ): ChatHarness {
+  const notifications: HarnessNotification[] =
+    failure === null
+      ? []
+      : [
+          {
+            method: 'session.event',
+            params: {
+              event: {
+                type: 'assistant/attempt',
+                data: {
+                  stream: [
+                    {
+                      type: 'chunk',
+                      chunk: {
+                        type: 'finish',
+                        reason: { kind: 'error', failure: { message: failure } },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ];
   return {
     session(sessionId = 'sess-budget') {
       return {
@@ -181,7 +206,7 @@ function budgetStopHarness(
               },
             },
           ] as unknown as RunResult['events'],
-          notifications: [],
+          notifications,
         }),
       };
     },
@@ -684,5 +709,140 @@ describe('gateway app', () => {
       used: 3,
       limit: 8,
     });
+  });
+
+  it('reports a budget stop, not a harness error, when the stopped attempt also failed', async () => {
+    const harness = budgetStopHarness('budget:tokens', [], 'refused by provider');
+    const app = createApp({
+      harness,
+      budget: fakeBudget([], { directive: { dailyUsedTokens: 0 } }),
+    });
+    const res = await app.request('/api/v1/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'hi' }),
+    });
+
+    expect(res.status).toBe(429);
+    await expect(res.json()).resolves.toMatchObject({
+      error: 'budget_exceeded',
+      budget: 'tokens',
+      detail: 'refused by provider',
+    });
+  });
+
+  it('streams a budget stop with the attempt failure as detail', async () => {
+    const harness = budgetStopHarness('budget:tokens', [], 'refused by provider');
+    const app = createApp({ harness, budget: fakeBudget() });
+    const res = await app.request('/api/v1/chat/stream', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'hi' }),
+    });
+
+    const text = await res.text();
+    expect(text).toContain('event: budget.exceeded');
+    expect(text).toContain('"detail":"refused by provider"');
+    expect(text).not.toContain('"error":"harness_error"');
+  });
+
+  it('attaches a retried non-stream turn instead of running it twice', async () => {
+    const order: string[] = [];
+    const { harness, runStarted, release } = blockingHarness(order);
+    const app = createApp({ harness, budget: fakeBudget() });
+    const chat = () =>
+      app.request('/api/v1/chat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'hi', sessionId: 'sess-1', clientMsgId: 'cm-1' }),
+      });
+
+    const first = chat();
+    await runStarted;
+    const retry = chat();
+    release();
+
+    const [firstRes, retryRes] = await Promise.all([first, retry]);
+    expect(firstRes.status).toBe(200);
+    expect(retryRes.status).toBe(200);
+    const [firstBody, retryBody] = [await firstRes.json(), await retryRes.json()];
+    expect(retryBody).toEqual(firstBody);
+    expect(order).toEqual(['start:sess-1:hi', 'end:sess-1:hi']);
+  });
+
+  it('answers a late retry from the settled window without touching the budget', async () => {
+    const calls: string[] = [];
+    const app = createApp({ harness: fakeHarness(), budget: fakeBudget(calls) });
+    const chat = () =>
+      app.request('/api/v1/chat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'hi', sessionId: 'sess-1', clientMsgId: 'cm-2' }),
+      });
+
+    const first = await chat();
+    const retry = await chat();
+
+    expect(retry.status).toBe(200);
+    await expect(retry.json()).resolves.toEqual(await first.json());
+    expect(calls).toEqual(['prepare:sess-1', 'record:sess-1', 'clear:sess-1']);
+  });
+
+  it('attaches a retried stream and replays session and done', async () => {
+    const order: string[] = [];
+    const { harness, runStarted, release } = blockingHarness(order);
+    const app = createApp({ harness, budget: fakeBudget() });
+    const stream = () =>
+      app.request('/api/v1/chat/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'hi', sessionId: 'sess-1', clientMsgId: 'cm-3' }),
+      });
+
+    const first = stream();
+    await runStarted;
+    const retry = stream();
+    release();
+
+    const [firstRes, retryRes] = await Promise.all([first, retry]);
+    const [firstText, retryText] = [await firstRes.text(), await retryRes.text()];
+    expect(order).toEqual(['start:sess-1:hi', 'end:sess-1:hi']);
+    expect(firstText).toContain('event: done');
+    expect(retryText).toContain('event: session');
+    expect(retryText).toContain('event: done');
+  });
+
+  it('rejects a clientMsgId reused with a different session', async () => {
+    const order: string[] = [];
+    const { harness, runStarted, release } = blockingHarness(order);
+    const app = createApp({ harness, budget: fakeBudget() });
+    const chat = (sessionId: string) =>
+      app.request('/api/v1/chat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'hi', sessionId, clientMsgId: 'cm-4' }),
+      });
+
+    const first = chat('sess-1');
+    await runStarted;
+    const conflict = await chat('sess-2');
+    release();
+
+    expect(conflict.status).toBe(409);
+    await expect(conflict.json()).resolves.toEqual({ error: 'client_msg_in_use' });
+    expect((await first).status).toBe(200);
+  });
+
+  it('rejects an unsafe clientMsgId', async () => {
+    const res = await createApp({ harness: fakeHarness(), budget: fakeBudget() }).request(
+      '/api/v1/chat',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'hi', clientMsgId: 'bad id!' }),
+      },
+    );
+
+    expect(res.status).toBe(400);
   });
 });

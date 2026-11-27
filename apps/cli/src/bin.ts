@@ -29,7 +29,14 @@ export type ChatOptions = {
     readonly minutes?: number;
     readonly tokens?: number;
   };
+  /** Stable across retries so the gateway attaches instead of running twice. */
+  readonly clientMsgId?: string;
 };
+
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** One initial attempt plus two reconnects. */
+const MAX_STREAM_ATTEMPTS = 3;
 
 function parseFrame(frame: string): SseFrame | null {
   let event = 'message';
@@ -172,16 +179,62 @@ export function parseChatArgs(args: readonly string[]): ChatOptions | string {
   };
 }
 
-async function streamChat(options: ChatOptions, baseUrl: string): Promise<number> {
-  const body: Record<string, unknown> = { text: options.text };
-  if (options.sessionId !== undefined) {
-    body.sessionId = options.sessionId;
+type StreamAttempt = {
+  readonly outcome: StreamOutcome | null;
+  readonly sawSession: boolean;
+  readonly sessionId: string | null;
+};
+
+/**
+ * Run a chat turn, reconnecting after a transport failure once the turn is known
+ * to have started. Retries reuse `clientMsgId`, so the gateway attaches to the
+ * in-flight turn rather than starting a second one.
+ */
+export async function streamChat(
+  options: ChatOptions,
+  baseUrl: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<number> {
+  const clientMsgId = options.clientMsgId ?? crypto.randomUUID();
+  let sessionId = options.sessionId;
+
+  for (let attempt = 1; attempt <= MAX_STREAM_ATTEMPTS; attempt += 1) {
+    const result = await streamOnce(options, baseUrl, clientMsgId, sessionId, fetchImpl);
+    if (result.sessionId !== null) {
+      sessionId = result.sessionId;
+    }
+    if (result.outcome !== null) {
+      return reportOutcome(result.outcome);
+    }
+    if (!result.sawSession) {
+      break;
+    }
+    if (attempt === MAX_STREAM_ATTEMPTS) {
+      break;
+    }
+    console.error(`stream interrupted; reconnecting (${attempt}/${MAX_STREAM_ATTEMPTS})...`);
+  }
+
+  console.error('stream ended without a final result');
+  return 1;
+}
+
+async function streamOnce(
+  options: ChatOptions,
+  baseUrl: string,
+  clientMsgId: string,
+  sessionId: string | undefined,
+  fetchImpl: FetchLike,
+): Promise<StreamAttempt> {
+  const body: Record<string, unknown> = { text: options.text, clientMsgId };
+  if (sessionId !== undefined) {
+    body.sessionId = sessionId;
   }
   if (options.extraBudget !== undefined) {
     body.extraBudget = options.extraBudget;
   }
 
-  const res = await fetch(`${baseUrl}/api/v1/chat/stream`, {
+  const res = await fetchImpl(`${baseUrl}/api/v1/chat/stream`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -195,40 +248,57 @@ async function streamChat(options: ChatOptions, baseUrl: string): Promise<number
   const decoder = new TextDecoder();
   let buffer = '';
   let outcome: StreamOutcome | null = null;
+  let sawSession = false;
+  let connectedSessionId: string | null = null;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-
-    buffer += decoder.decode(value, { stream: true }).replaceAll('\r\n', '\n');
-    let boundary = buffer.indexOf('\n\n');
-    while (boundary >= 0) {
-      const frame = parseFrame(buffer.slice(0, boundary));
-      buffer = buffer.slice(boundary + 2);
-      if (frame) {
-        outcome = handleFrame(frame) ?? outcome;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
       }
-      boundary = buffer.indexOf('\n\n');
+
+      buffer += decoder.decode(value, { stream: true }).replaceAll('\r\n', '\n');
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary >= 0) {
+        const frame = parseFrame(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 2);
+        if (frame) {
+          if (frame.event === 'session') {
+            sawSession = true;
+            const id = (frame.data as { sessionId?: unknown }).sessionId;
+            if (typeof id === 'string') {
+              connectedSessionId = id;
+            }
+          }
+          outcome = handleFrame(frame) ?? outcome;
+        }
+        boundary = buffer.indexOf('\n\n');
+      }
     }
+  } catch (error) {
+    if (!sawSession) {
+      throw error;
+    }
+    // A terminal frame already seen is final even if the socket dies right after it;
+    // only a drop mid-turn is worth another attach.
+    return { outcome, sawSession, sessionId: connectedSessionId };
   }
 
-  if (outcome?.kind === 'budget') {
+  return { outcome, sawSession, sessionId: connectedSessionId };
+}
+
+function reportOutcome(outcome: StreamOutcome): number {
+  if (outcome.kind === 'budget') {
     console.error(outcome.message);
     return 3;
   }
-  if (outcome?.kind === 'error') {
+  if (outcome.kind === 'error') {
     console.error(outcome.message);
     return 1;
   }
-  if (outcome?.kind === 'done') {
-    console.log(`\n${outcome.finalResponse}`);
-    return 0;
-  }
-
-  console.error('stream ended without a final result');
-  return 1;
+  console.log(`\n${outcome.finalResponse}`);
+  return 0;
 }
 
 function usage(): string {
