@@ -1,6 +1,18 @@
+import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { createHarness } from './harness.js';
+
+// A repo-root .env is convenient for local keys; the real environment wins.
+try {
+  process.loadEnvFile(path.resolve(import.meta.dirname, '../../../.env'));
+} catch {
+  // No .env is the normal case.
+}
+
+// pnpm runs package scripts inside apps/gateway; dsh and its tools must share
+// one workspace root, otherwise file_read resolves against the package dir.
+process.env.MARVIS_WORKSPACE ??= path.resolve(import.meta.dirname, '../../..');
 
 const port = Number(process.env.PORT ?? 8787);
 const hostname = process.env.HOST ?? '127.0.0.1';
