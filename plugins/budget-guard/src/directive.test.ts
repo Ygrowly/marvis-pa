@@ -3,11 +3,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  CANCEL_VERSION,
   DIRECTIVE_VERSION,
   limitsFromDirective,
   nextMidnight,
   parseBudgetDirective,
+  parseCancelDirective,
   readBudgetDirective,
+  readCancelDirective,
 } from './directive.js';
 import { DEFAULT_LIMITS, HARD_CAPS } from './policy.js';
 
@@ -141,5 +144,69 @@ describe('readBudgetDirective', () => {
     expect(readBudgetDirective(dir, '../session-1')).toBeUndefined();
     expect(readBudgetDirective(dir, '..\\session-1')).toBeUndefined();
     expect(readBudgetDirective(undefined, 'session-1')).toBeUndefined();
+  });
+});
+
+describe('parseBudgetDirective turnId', () => {
+  it('accepts and preserves an optional turnId', () => {
+    const withTurn = { ...valid, turnId: 'turn-abc' };
+    expect(parseBudgetDirective(withTurn, 'session-1', now)).toEqual(withTurn);
+  });
+
+  it('rejects an unsafe turnId', () => {
+    for (const turnId of ['', '../turn', 'turn with space']) {
+      expect(parseBudgetDirective({ ...valid, turnId }, 'session-1', now)).toBeNull();
+    }
+  });
+});
+
+describe('parseCancelDirective', () => {
+  const cancel = {
+    version: CANCEL_VERSION,
+    sessionId: 'session-1',
+    turnId: 'turn-abc',
+    issuedAt: now,
+    expiresAt: now + 60_000,
+  };
+
+  it('accepts a valid directive', () => {
+    expect(parseCancelDirective(cancel, 'session-1', now)).toEqual(cancel);
+  });
+
+  it('rejects foreign, expired, malformed, and unsafe requests', () => {
+    expect(parseCancelDirective(cancel, 'session-2', now)).toBeNull();
+    expect(parseCancelDirective({ ...cancel, version: 2 }, 'session-1', now)).toBeNull();
+    expect(parseCancelDirective(cancel, 'session-1', cancel.expiresAt)).toBeNull();
+    expect(parseCancelDirective({ ...cancel, turnId: '' }, 'session-1', now)).toBeNull();
+    expect(parseCancelDirective({ ...cancel, issuedAt: -1 }, 'session-1', now)).toBeNull();
+    expect(parseCancelDirective({ ...cancel, expiresAt: now - 1 }, 'session-1', now)).toBeNull();
+    expect(parseCancelDirective(null, 'session-1', now)).toBeNull();
+  });
+});
+
+describe('readCancelDirective', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'marvis-cancel-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reads a cancel file and rejects unsafe ids', () => {
+    const value = {
+      version: CANCEL_VERSION,
+      sessionId: 'session-1',
+      turnId: 'turn-abc',
+      issuedAt: now,
+      expiresAt: now + 60_000,
+    };
+    writeFileSync(path.join(dir, 'session-1.json'), JSON.stringify(value));
+
+    expect(readCancelDirective(dir, 'session-1')).toEqual(value);
+    expect(readCancelDirective(dir, '../session-1')).toBeUndefined();
+    expect(readCancelDirective(undefined, 'session-1')).toBeUndefined();
   });
 });

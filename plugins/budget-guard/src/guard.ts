@@ -2,13 +2,21 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-compaction';
 import { lastAssistantStreamChunk, type TokenUsage } from '@deepseek-ai/dsh-llm';
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session';
-import { limitsFromDirective, nextMidnight, parseBudgetDirective } from './directive.js';
+import {
+  limitsFromDirective,
+  nextMidnight,
+  parseBudgetDirective,
+  parseCancelDirective,
+} from './directive.js';
 import {
   type BudgetLimits,
   type BudgetStopReason,
   checkBudget,
   checkDailyTokens,
 } from './policy.js';
+
+const CANCEL_POLL_MS = 250;
+const CANCEL_CLOCK_SKEW_MS = 5_000;
 
 /** The subset of the `agent/pre-step` payload the guard needs. */
 export interface PreStepPayload {
@@ -22,6 +30,8 @@ export interface PreStepPayload {
 export interface BudgetGuardDeps {
   readonly now: () => number;
   readonly readDirective: (sessionId: string) => unknown;
+  /** Optional user-cancel reader; absent when the profile has no cancelDir. */
+  readonly readCancel?: (sessionId: string) => unknown;
   /** Next request's prompt projection; 0 when no provider sample exists yet. */
   readonly projectedNextPromptTokens: (session: Session) => number;
   readonly getAgent: (session: Session) => Agent | undefined;
@@ -31,6 +41,7 @@ export interface BudgetGuardDeps {
 interface TurnState {
   readonly turn: number;
   readonly startedAt: number;
+  readonly turnId: string | undefined;
   readonly limits: BudgetLimits;
   dailyUsedTokens: number;
   dailyResetAt: number;
@@ -38,6 +49,7 @@ interface TurnState {
   stopRequested: boolean;
   stopped: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
+  cancelTimer: ReturnType<typeof setInterval> | undefined;
 }
 
 /**
@@ -57,7 +69,7 @@ export class BudgetGuard {
   onSessionEvent(session: Session, event: SessionEvent): void {
     switch (event.type) {
       case 'turn/start':
-        this.startTurn(session, event.data.turn);
+        this.startTurn(session, event.data.turn, event.time);
         break;
       case 'turn/end':
         this.endTurn(session, event.data.turn);
@@ -89,6 +101,10 @@ export class BudgetGuard {
     const state = this.stateFor(session, payload.turn, now);
 
     if (state.stopped) {
+      return { kind: 'reject' };
+    }
+
+    if (this.checkCancel(session, state, payload.agent, now)) {
       return { kind: 'reject' };
     }
 
@@ -129,6 +145,7 @@ export class BudgetGuard {
   dispose(): void {
     for (const state of this.activeStates) {
       this.clearTimer(state);
+      this.clearCancelTimer(state);
     }
     this.activeStates.clear();
   }
@@ -138,7 +155,12 @@ export class BudgetGuard {
     return existing?.turn === turn ? existing : this.startTurn(session, turn, now);
   }
 
-  private startTurn(session: Session, turn: number, now = this.deps.now()): TurnState {
+  private startTurn(
+    session: Session,
+    turn: number,
+    startedAt: number,
+    now = this.deps.now(),
+  ): TurnState {
     const existing = this.states.get(session);
     if (existing !== undefined) {
       this.clearState(session, existing);
@@ -151,7 +173,8 @@ export class BudgetGuard {
 
     const state: TurnState = {
       turn,
-      startedAt: now,
+      startedAt,
+      turnId: directive?.turnId,
       limits: limitsFromDirective(directive),
       dailyUsedTokens: directive?.dailyUsedTokens ?? 0,
       dailyResetAt: directive?.dailyResetAt ?? nextMidnight(now),
@@ -159,6 +182,7 @@ export class BudgetGuard {
       stopRequested: false,
       stopped: false,
       timer: undefined,
+      cancelTimer: undefined,
     };
 
     state.timer = setTimeout(() => {
@@ -167,6 +191,16 @@ export class BudgetGuard {
       }
       this.stop(session, state, 'budget:time');
     }, state.limits.maxTurnMs);
+
+    if (this.deps.readCancel !== undefined) {
+      state.cancelTimer = setInterval(() => {
+        if (this.states.get(session) !== state || state.stopped) {
+          return;
+        }
+        this.checkCancel(session, state);
+      }, CANCEL_POLL_MS);
+      (state.cancelTimer as { unref?: () => void }).unref?.();
+    }
 
     this.states.set(session, state);
     this.activeStates.add(state);
@@ -183,6 +217,7 @@ export class BudgetGuard {
 
   private clearState(session: Session, state: TurnState): void {
     this.clearTimer(state);
+    this.clearCancelTimer(state);
     this.states.delete(session);
     this.activeStates.delete(state);
   }
@@ -192,6 +227,42 @@ export class BudgetGuard {
       clearTimeout(state.timer);
       state.timer = undefined;
     }
+  }
+
+  private clearCancelTimer(state: TurnState): void {
+    if (state.cancelTimer !== undefined) {
+      clearInterval(state.cancelTimer);
+      state.cancelTimer = undefined;
+    }
+  }
+
+  /** Apply a matching, unexpired cancel directive; returns true when stopped. */
+  private checkCancel(
+    session: Session,
+    state: TurnState,
+    agent = this.deps.getAgent(session),
+    now = this.deps.now(),
+  ): boolean {
+    if (state.stopped || this.deps.readCancel === undefined) {
+      return state.stopped;
+    }
+    const cancel = parseCancelDirective(this.deps.readCancel(session.id), session.id, now);
+    if (cancel === null) {
+      return false;
+    }
+
+    if (state.turnId !== undefined) {
+      if (cancel.turnId !== state.turnId) {
+        return false;
+      }
+    } else if (cancel.issuedAt < state.startedAt - CANCEL_CLOCK_SKEW_MS) {
+      // No gateway turn id (old directive): only accept a request issued around
+      // this turn, never a stale file from an earlier one.
+      return false;
+    }
+
+    this.stop(session, state, 'user', agent);
+    return true;
   }
 
   private onAssistantMessage(session: Session, event: SessionEvent<'assistant/message'>): void {
@@ -272,7 +343,7 @@ export class BudgetGuard {
   private stop(
     session: Session,
     state: TurnState,
-    reason: BudgetStopReason,
+    reason: BudgetStopReason | 'user',
     agent = this.deps.getAgent(session),
   ): void {
     if (state.stopped) {
@@ -280,12 +351,17 @@ export class BudgetGuard {
     }
     state.stopped = true;
     this.clearTimer(state);
+    this.clearCancelTimer(state);
 
     if (agent === undefined) {
       this.deps.logger.warn(`budget_agent_missing session=${session.id} reason=${reason}`);
       return;
     }
-    agent.cancel({ kind: 'hook', reason });
+    if (reason === 'user') {
+      agent.cancel({ kind: 'user' });
+    } else {
+      agent.cancel({ kind: 'hook', reason });
+    }
   }
 
   private warnUsageMissing(session: Session, eventType: string): void {

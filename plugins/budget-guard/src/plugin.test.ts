@@ -29,13 +29,19 @@ describe('budget-guard plugin', () => {
   let handlers: Map<string, Handler>;
   let listenerOptions: Map<string, { prepend?: boolean } | undefined>;
   let disposers: (() => void)[];
-  let cancel: Mock<(cause: { kind: 'hook'; reason: string }) => void>;
+  let cancel: Mock<
+    (
+      cause: { kind: 'user' } | { kind: 'hook'; reason: string },
+      options?: { keepInbox?: boolean },
+    ) => void
+  >;
   let warn: Mock<(message: string) => void>;
   let session: Session;
   let agent: Agent;
   let projectedTokens: number | undefined;
   let snapshotCalls: number;
   let directivesDir: string;
+  let cancelDir: string;
   let ctx: FakeContext;
 
   beforeEach(() => {
@@ -43,10 +49,17 @@ describe('budget-guard plugin', () => {
     vi.setSystemTime(new Date(2026, 10, 26, 12, 0, 0, 0));
 
     directivesDir = mkdtempSync(path.join(tmpdir(), 'budget-guard-plugin-'));
+    cancelDir = mkdtempSync(path.join(tmpdir(), 'budget-guard-cancel-'));
     handlers = new Map();
     listenerOptions = new Map();
     disposers = [];
-    cancel = vi.fn<(cause: { kind: 'hook'; reason: string }) => void>();
+    cancel =
+      vi.fn<
+        (
+          cause: { kind: 'user' } | { kind: 'hook'; reason: string },
+          options?: { keepInbox?: boolean },
+        ) => void
+      >();
     warn = vi.fn<(message: string) => void>();
     session = { id: SESSION_ID } as unknown as Session;
     agent = { session, cancel } as unknown as Agent;
@@ -75,12 +88,13 @@ describe('budget-guard plugin', () => {
       },
     };
 
-    apply(ctx as unknown as Context, { directivesDir });
+    apply(ctx as unknown as Context, { directivesDir, cancelDir });
   });
 
   afterEach(() => {
     for (const dispose of disposers) dispose();
     rmSync(directivesDir, { recursive: true, force: true });
+    rmSync(cancelDir, { recursive: true, force: true });
     vi.useRealTimers();
   });
 
@@ -190,7 +204,27 @@ describe('budget-guard plugin', () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
-  it('rejects an empty directivesDir', () => {
+  it('rejects an empty directivesDir or cancelDir', () => {
     expect(() => apply(ctx as unknown as Context, { directivesDir: '' })).toThrow('directivesDir');
+    expect(() => apply(ctx as unknown as Context, { cancelDir: '' })).toThrow('cancelDir');
+  });
+
+  it('reads the cancel directive and stops with kind user', () => {
+    writeDirective({ turnId: 'turn-1' });
+    startTurn();
+    writeFileSync(
+      path.join(cancelDir, `${SESSION_ID}.json`),
+      JSON.stringify({
+        version: 1,
+        sessionId: SESSION_ID,
+        turnId: 'turn-1',
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      }),
+    );
+
+    vi.advanceTimersByTime(250);
+
+    expect(cancel).toHaveBeenCalledWith({ kind: 'user' });
   });
 });

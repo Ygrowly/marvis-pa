@@ -61,6 +61,8 @@ export interface TokenUsage {
 export interface BudgetDirective {
   readonly version: typeof DIRECTIVE_VERSION;
   readonly sessionId: string;
+  /** Gateway turn id; optional for M0 compatibility routes. */
+  readonly turnId?: string;
   readonly issuedAt: number;
   readonly expiresAt: number;
   readonly maxSteps: number;
@@ -98,7 +100,7 @@ export interface BudgetPrepareResult {
 
 /** The app-facing budget boundary; the ledger owns all disk access. */
 export interface ChatBudget {
-  prepare(sessionId: string, extra?: ExtraBudget): BudgetPrepareResult;
+  prepare(sessionId: string, extra?: ExtraBudget, turnId?: string): BudgetPrepareResult;
   /** Returns the tokens this call added to the pending overlay. */
   record(sessionId: string, events: readonly SessionEventLike[]): number;
   clear(sessionId: string): void;
@@ -154,7 +156,7 @@ export class BudgetLedger implements ChatBudget {
     this.logger = options.logger;
   }
 
-  prepare(sessionId: string, extra?: ExtraBudget): BudgetPrepareResult {
+  prepare(sessionId: string, extra?: ExtraBudget, turnId?: string): BudgetPrepareResult {
     const now = this.now();
     const window = dayWindow(now);
     const limits = resolveLimits(extra);
@@ -176,7 +178,7 @@ export class BudgetLedger implements ChatBudget {
     }
 
     const dailyUsedTokens = scanned.tokens + overlayTokens;
-    const directive = buildBudgetDirective({ sessionId, now, dailyUsedTokens, limits });
+    const directive = buildBudgetDirective({ sessionId, turnId, now, dailyUsedTokens, limits });
     writeBudgetDirective(this.directivesDir, directive);
 
     return {
@@ -412,11 +414,15 @@ export function resolveLimits(
 
 export function buildBudgetDirective(input: {
   readonly sessionId: string;
+  readonly turnId?: string;
   readonly now: number;
   readonly dailyUsedTokens: number;
   readonly limits: BudgetLimits;
 }): BudgetDirective {
   assertSafeSessionId(input.sessionId);
+  if (input.turnId !== undefined) {
+    assertSafeTurnId(input.turnId);
+  }
   assertLimits(input.limits);
   if (!isNonNegativeSafeInteger(input.dailyUsedTokens)) {
     throw new Error(`budget: dailyUsedTokens must be a non-negative safe integer`);
@@ -425,6 +431,7 @@ export function buildBudgetDirective(input: {
   return {
     version: DIRECTIVE_VERSION,
     sessionId: input.sessionId,
+    ...(input.turnId === undefined ? {} : { turnId: input.turnId }),
     issuedAt: input.now,
     expiresAt: input.now + input.limits.maxTurnMs + DIRECTIVE_GRACE_MS,
     maxSteps: input.limits.maxSteps,
@@ -568,6 +575,12 @@ function eventKey(
 function assertSafeSessionId(sessionId: string): void {
   if (!/^[A-Za-z0-9._-]{1,200}$/.test(sessionId) || sessionId === '.' || sessionId === '..') {
     throw new Error(`budget: unsafe session id`);
+  }
+}
+
+function assertSafeTurnId(turnId: string): void {
+  if (!/^[A-Za-z0-9._:-]{1,200}$/.test(turnId)) {
+    throw new Error(`budget: unsafe turn id`);
   }
 }
 

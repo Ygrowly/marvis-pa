@@ -1,0 +1,392 @@
+import { BudgetExtraError, type ExtraBudget } from './budget.js';
+import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
+import type {
+  SessionListOptions,
+  SessionRecord,
+  SessionRepository,
+  SessionStatus,
+} from './session-store.js';
+import {
+  CancelUnavailableError,
+  type ChatService,
+  ClientMsgInUseError,
+  SessionBusyError,
+  SessionNotFoundError,
+  TurnNotFoundError,
+} from './turn-runner.js';
+
+export type JsonRpcId = string | number | null;
+
+export interface JsonRpcSuccess {
+  readonly jsonrpc: '2.0';
+  readonly id: JsonRpcId;
+  readonly result: unknown;
+}
+
+export interface JsonRpcFailure {
+  readonly jsonrpc: '2.0';
+  readonly id: JsonRpcId;
+  readonly error: {
+    readonly code: number;
+    readonly message: string;
+    readonly data?: unknown;
+  };
+}
+
+export type JsonRpcResponse = JsonRpcSuccess | JsonRpcFailure;
+
+export const RPC_ERROR_CODES = {
+  parse: -32700,
+  invalidRequest: -32600,
+  methodNotFound: -32601,
+  invalidParams: -32602,
+  internal: -32603,
+  sessionUnavailable: 4000,
+  sessionNotFound: 4004,
+  sessionBusy: 4090,
+  clientMsgInUse: 4091,
+} as const;
+
+export interface RpcDependencies {
+  readonly sessions?: SessionRepository;
+  readonly chat?: ChatService;
+}
+
+type RpcBody = {
+  readonly jsonrpc?: unknown;
+  readonly id?: unknown;
+  readonly method?: unknown;
+  readonly params?: unknown;
+};
+
+/**
+ * JSON-RPC 2.0 over one HTTP endpoint. Application errors use 4xxx; protocol
+ * errors use the standard -32xxx range. HTTP stays 200 for RPC-level errors.
+ */
+export async function handleRpc(
+  body: unknown,
+  dependencies: RpcDependencies,
+): Promise<JsonRpcResponse> {
+  const id = readId(body);
+  if (!isRecord(body)) {
+    return failure(id, RPC_ERROR_CODES.invalidRequest, 'Invalid Request');
+  }
+  if (
+    body.id !== undefined &&
+    body.id !== null &&
+    typeof body.id !== 'string' &&
+    typeof body.id !== 'number'
+  ) {
+    return failure(null, RPC_ERROR_CODES.invalidRequest, 'Invalid Request');
+  }
+  if (body.jsonrpc !== '2.0') {
+    return failure(id, RPC_ERROR_CODES.invalidRequest, 'jsonrpc must be "2.0"');
+  }
+  if (typeof body.method !== 'string' || body.method.length === 0) {
+    return failure(id, RPC_ERROR_CODES.invalidRequest, 'method must be a non-empty string');
+  }
+
+  switch (body.method) {
+    case 'session.list':
+      return listSessions(id, body.params, dependencies.sessions);
+    case 'session.archive':
+      return archiveSession(id, body.params, dependencies.sessions);
+    case 'session.resume':
+      return resumeSession(id, body.params, dependencies.sessions);
+    case 'chat.send':
+      return chatSend(id, body.params, dependencies.chat);
+    case 'chat.cancel':
+      return chatCancel(id, body.params, dependencies.chat);
+    default:
+      return failure(id, RPC_ERROR_CODES.methodNotFound, 'Method not found');
+  }
+}
+
+async function listSessions(
+  id: JsonRpcId,
+  params: unknown,
+  repository: SessionRepository | undefined,
+): Promise<JsonRpcResponse> {
+  if (repository === undefined) {
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session index unavailable');
+  }
+  const options = readListParams(params);
+  if (options === null) {
+    return failure(id, RPC_ERROR_CODES.invalidParams, 'Invalid params');
+  }
+
+  try {
+    const sessions = await repository.listSessions(options);
+    return success(id, { sessions: sessions.map(toApiSession) });
+  } catch (error) {
+    console.warn(`session.list failed: ${errorMessage(error)}`);
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session index unavailable');
+  }
+}
+
+async function archiveSession(
+  id: JsonRpcId,
+  params: unknown,
+  repository: SessionRepository | undefined,
+): Promise<JsonRpcResponse> {
+  if (repository === undefined) {
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session index unavailable');
+  }
+  const sessionId = readSessionIdParams(params);
+  if (sessionId === null) {
+    return failure(id, RPC_ERROR_CODES.invalidParams, 'Invalid params');
+  }
+
+  try {
+    return success(id, { archived: await repository.archiveSession(sessionId) });
+  } catch (error) {
+    console.warn(`session.archive failed: ${errorMessage(error)}`);
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session index unavailable');
+  }
+}
+
+async function resumeSession(
+  id: JsonRpcId,
+  params: unknown,
+  repository: SessionRepository | undefined,
+): Promise<JsonRpcResponse> {
+  if (repository === undefined) {
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session index unavailable');
+  }
+  const sessionId = readSessionIdParams(params);
+  if (sessionId === null) {
+    return failure(id, RPC_ERROR_CODES.invalidParams, 'Invalid params');
+  }
+
+  try {
+    const session = await repository.getSession(sessionId);
+    if (session === null) {
+      return failure(id, RPC_ERROR_CODES.sessionNotFound, 'Session not found', {
+        session_id: sessionId,
+      });
+    }
+    return success(id, { session_id: sessionId, resumed: true });
+  } catch (error) {
+    console.warn(`session.resume failed: ${errorMessage(error)}`);
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session index unavailable');
+  }
+}
+
+function readId(body: unknown): JsonRpcId {
+  if (!isRecord(body)) {
+    return null;
+  }
+  const id = body.id;
+  return typeof id === 'string' || typeof id === 'number' ? id : null;
+}
+
+async function chatSend(
+  id: JsonRpcId,
+  params: unknown,
+  chat: ChatService | undefined,
+): Promise<JsonRpcResponse> {
+  if (chat === undefined) {
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Chat unavailable');
+  }
+  const input = readChatSendParams(params);
+  if (input === null) {
+    return failure(id, RPC_ERROR_CODES.invalidParams, 'Invalid params');
+  }
+
+  try {
+    const result = await chat.send(input);
+    return success(id, {
+      turn_id: result.turnId,
+      session_id: result.sessionId,
+      ...(result.replayed === true ? { replayed: true } : {}),
+    });
+  } catch (error) {
+    if (error instanceof BudgetExtraError) {
+      return failure(id, RPC_ERROR_CODES.invalidParams, error.message);
+    }
+    if (error instanceof SessionBusyError) {
+      return failure(id, RPC_ERROR_CODES.sessionBusy, 'Session busy', {
+        session_id: error.sessionId,
+      });
+    }
+    if (error instanceof SessionNotFoundError) {
+      return failure(id, RPC_ERROR_CODES.sessionNotFound, 'Session not found', {
+        session_id: error.sessionId,
+      });
+    }
+    if (error instanceof ClientMsgInUseError) {
+      return failure(id, RPC_ERROR_CODES.clientMsgInUse, 'client_msg_id in use', {
+        client_msg_id: error.clientMsgId,
+      });
+    }
+    console.warn(`chat.send failed: ${errorMessage(error)}`);
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Chat unavailable');
+  }
+}
+
+async function chatCancel(
+  id: JsonRpcId,
+  params: unknown,
+  chat: ChatService | undefined,
+): Promise<JsonRpcResponse> {
+  if (chat === undefined) {
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Chat unavailable');
+  }
+  const turnId = readTurnIdParams(params);
+  if (turnId === null) {
+    return failure(id, RPC_ERROR_CODES.invalidParams, 'Invalid params');
+  }
+
+  try {
+    const result = await chat.cancel(turnId);
+    return success(id, {
+      cancelled: result.cancelled,
+      ...(result.reason === undefined ? {} : { reason: result.reason }),
+    });
+  } catch (error) {
+    if (error instanceof TurnNotFoundError) {
+      return failure(id, RPC_ERROR_CODES.sessionNotFound, 'Turn not found', {
+        turn_id: error.turnId,
+      });
+    }
+    if (error instanceof CancelUnavailableError) {
+      return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Cancel unavailable', {
+        turn_id: turnId,
+      });
+    }
+    console.warn(`chat.cancel failed: ${errorMessage(error)}`);
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Cancel unavailable');
+  }
+}
+
+function readChatSendParams(value: unknown): {
+  text: string;
+  sessionId?: string;
+  clientMsgId?: string;
+  extraBudget?: ExtraBudget;
+} | null {
+  if (!isRecord(value) || typeof value.text !== 'string' || value.text.trim().length === 0) {
+    return null;
+  }
+
+  const sessionId = value.session_id;
+  if (sessionId !== undefined && (typeof sessionId !== 'string' || !isSafeSessionId(sessionId))) {
+    return null;
+  }
+  const clientMsgId = value.client_msg_id;
+  if (
+    clientMsgId !== undefined &&
+    (typeof clientMsgId !== 'string' || !isSafeClientMsgId(clientMsgId))
+  ) {
+    return null;
+  }
+  const extraBudget = readExtraBudget(value.extra_budget);
+  if (extraBudget === null) {
+    return null;
+  }
+
+  return {
+    text: value.text,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(clientMsgId === undefined ? {} : { clientMsgId }),
+    ...(extraBudget === undefined ? {} : { extraBudget }),
+  };
+}
+
+function readExtraBudget(value: unknown): ExtraBudget | null | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const extra: { steps?: number; minutes?: number; tokens?: number } = {};
+  for (const key of ['steps', 'minutes', 'tokens'] as const) {
+    const raw = value[key];
+    if (raw === undefined) {
+      continue;
+    }
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 1) {
+      return null;
+    }
+    extra[key] = raw;
+  }
+  return extra;
+}
+
+function readTurnIdParams(value: unknown): string | null {
+  if (!isRecord(value) || typeof value.turn_id !== 'string') {
+    return null;
+  }
+  return isSafeClientMsgId(value.turn_id) ? value.turn_id : null;
+}
+
+function readListParams(value: unknown): SessionListOptions | null {
+  if (value === undefined) {
+    return {};
+  }
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const status = value.status;
+  if (status !== undefined && status !== 'active' && status !== 'archived') {
+    return null;
+  }
+  const limit = value.limit;
+  if (
+    limit !== undefined &&
+    (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 500)
+  ) {
+    return null;
+  }
+
+  return {
+    ...(status !== undefined ? { status: status as SessionStatus } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
+function readSessionIdParams(value: unknown): string | null {
+  if (!isRecord(value) || typeof value.session_id !== 'string') {
+    return null;
+  }
+  return isSafeSessionId(value.session_id) ? value.session_id : null;
+}
+
+function toApiSession(session: SessionRecord) {
+  return {
+    id: session.id,
+    dsh_session_id: session.dshSessionId,
+    title: session.title,
+    status: session.status,
+    last_event_at: session.lastEventAt,
+    created_at: session.createdAt,
+    updated_at: session.updatedAt,
+  };
+}
+
+function success(id: JsonRpcId, result: unknown): JsonRpcSuccess {
+  return { jsonrpc: '2.0', id, result };
+}
+
+function failure(id: JsonRpcId, code: number, message: string, data?: unknown): JsonRpcFailure {
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: {
+      code,
+      message,
+      ...(data === undefined ? {} : { data }),
+    },
+  };
+}
+
+function isRecord(value: unknown): value is RpcBody & Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

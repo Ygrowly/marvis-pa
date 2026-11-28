@@ -130,6 +130,7 @@ pnpm cli chat "你好"               # 另一终端；继续会话加 --session 
 
 - 默认 provider 路由 `opencode-go`（pi-ai / OpenAI-compatible），`baseURL=https://opencode.ai/inference/go/openai/v1`，模型 `deepseek-v4.1-flash`；配置在 profile 的 `cordis.patch.yml`，换 provider 只改 profile / env。
 - 可选 env：`MARVIS_PROVIDER` / `MARVIS_MODEL` / `MARVIS_WORKSPACE` / `DSH_HOME` / `PORT` / `MARVIS_GATEWAY_URL`。
+- 远程 / 密码模式：`AUTH_MODE=password` + `AUTH_SECRET`（32+ 字节）+ `AUTH_PASSWORD_HASH`（`pnpm auth:hash` 从 stdin 生成）；Web 登录拿 Cookie，CLI 用 `client="cli"` 登录拿 Bearer token。`AUTH_COOKIE_SECURE=false` 只用于本地 HTTP 调试。
 - 缺 key 时 gateway 返回 502 `harness_error`，message 指出缺哪个 env；不会静默降级到别的 provider。
 - 数据：`data/dsh/sessions/**`（事件日志）、`data/dsh/budget/`（预算 directive）；开发期都在 `data/`，git-ignored。
 

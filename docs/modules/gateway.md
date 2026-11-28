@@ -1,7 +1,7 @@
 # gateway / cli / web / infra（入口与部署）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.4（2026-11-27，补 M0 请求链路、TurnRegistry、RunGate 机制）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.10（2026-11-28，M1-1c review 修复：未知 session 4004 / SSE boot epoch / 排队取消立即 settle / 增量索引不覆盖标题）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -24,7 +24,7 @@
 - `GET /api/v1/events?session_id=...`：SSE；
 - `GET /api/v1/health` / `GET /api/v1/usage`；
 - `POST /api/v1/auth/login` / `logout` / `GET /me`；
-- JSON-RPC 方法：`session.create/list/resume/archive`、`chat.send/cancel`；coach 方法按模块挂载；
+- JSON-RPC 方法：`session.list/resume/archive`、`chat.send/cancel`；coach 方法按模块挂载；
 - CLI 命令；Web 路由。
 
 ## 2. 形态与进程模型
@@ -44,7 +44,7 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 - 会话正文归 dsh 事件日志；gateway 只存会话索引（id / title / 更新时间），不复制正文。
 - 流式用 SSE；命令用 JSON-RPC；health / auth / usage 用 REST；v1 不用 WebSocket。
 - Web 由 Vite 构建为静态文件，Hono `serveStatic` 托管；SPA fallback 到 `index.html`。
-- DB 通过 repository 隔离：本地 SQLite / 云 Turso；M0 storage spike 定，不在 gateway 写死。
+- DB 通过 `SessionRepository` 隔离：M1 本地实现用 Node 24 内置 `node:sqlite`（零原生依赖，FTS5 可用），库文件 `data/marvis.db`；云上 Turso 仍走同一接口，M1 不实现。
 - 不引入 Redis / 消息队列 / 微服务 / K8s；单用户负载不需要。
 
 ## 3. 接口
@@ -52,23 +52,66 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 ### 3.1 JSON-RPC
 
 - 统一 `POST /api/v1/rpc`，envelope：`{jsonrpc:"2.0", id, method, params}`。
-- 错误：`-32700 parse` / `-32600 invalid request` / `-32601 method not found` / `-32602 invalid params` / 应用错误 `4xxx`。
-- `params` 用 Zod schema 校验；类型放 `packages/shared`，CLI/Web 共用。
+- 错误：`-32700 parse` / `-32600 invalid request` / `-32601 method not found` / `-32602 invalid params` / 应用错误 `4000 session_unavailable`、`4004 session_or_turn_not_found`、`4090 session_busy`、`4091 client_msg_in_use`。
+- `params` M1 手写校验（方法少，避免新增依赖）；方法增多 / 类型共享时再迁 Zod，类型放 `packages/shared`。
 - `chat.send` 带 `client_msg_id`；同一 id 重试不重复起 turn（幂等）。
 - `chat.send` 参数含 `text` / `client_msg_id` / `session_id?` / `extra_budget?`；`extra_budget` 的语义与校验见 [`budget-guard.md`](budget-guard.md)，gateway 只做透传与硬上限校验。
-- `chat.send` 返回 `{turn_id}`，正文走 SSE；不把长 turn 挂在单个 HTTP 请求上。
-- v1 方法：`session.create` / `session.list` / `session.resume` / `session.archive`、`chat.send` / `chat.cancel`；coach 方法（`plan.get` / `review.get` / `memory.search` / `issue.list`）随模块上线挂载。
+- `chat.send` 返回 `{turn_id, session_id}`，正文走 SSE；不把长 turn 挂在单个 HTTP 请求上。
+- v1 方法：`session.list` / `session.resume` / `session.archive`、`chat.send` / `chat.cancel`；新会话由 `chat.send` 不带 `session_id` 时创建（不提前建空会话）。coach 方法（`plan.get` / `review.get` / `memory.search` / `issue.list`）随模块上线挂载。
+- 不做 `session.create`：空会话没有 dsh 日志，索引无法自洽；首次 `chat.send` 创建。
 - 方法名稳定；破坏性改动走 `/api/v2`。
+
+**M1-1a 已实现（2026-11-27）**
+
+| 方法 | params | result | 说明 |
+|---|---|---|---|
+| `session.list` | `{status?: "active"\|"archived", limit?: 1..500}` | `{sessions: Session[]}` | 按 `last_event_at` 倒序；字段 snake_case |
+| `session.archive` | `{session_id}` | `{archived: boolean}` | 幂等；只改投影状态 |
+| `session.resume` | `{session_id}` | `{session_id, resumed: true}` | 校验索引；真正恢复在 `chat.send` |
+
+**M1-1c 已实现（2026-11-27）**
+
+| 方法 | params | result | 说明 |
+|---|---|---|---|
+| `chat.send` | `{text, client_msg_id?, session_id?, extra_budget?}` | `{turn_id, session_id, replayed?}` | 立即返回；turn 在后台跑，事件走 SSE |
+| `chat.cancel` | `{turn_id}` | `{cancelled: boolean, reason?}` | 只表示「取消请求已受理」，不保证立刻停 |
+
+- 幂等：相同 `client_msg_id` 返回同一个 `turn_id` / `session_id`，并带 `replayed: true`；若同时给了不同的 `session_id` → `4091 client_msg_in_use`。
+- 同 session 已有 turn 在跑或排队 → `4090 session_busy`；不同 session 会排在全局 RunGate 后面（M1 仍全局串行）。
+- `extra_budget` 超硬上限 → `-32602`，不静默截断。
+- `chat.cancel`：未知 `turn_id` → `4004`；已结束 → `{cancelled: false, reason: "finished"}`；排队中 → 立即 settle 并返回终态（gate 槽位仍按全局串行释放）；运行中 → 写 cancel directive，由 budget-guard 轮询 / pre-step 执行（见 §3.2）。
+- `chat.send` 不等待 turn 结束，因此参数以外的失败（provider / 预算 / 取消）只通过 SSE 的 `error` / `budget.exceeded` / `turn.end` 表达。
+- HTTP 层：JSON-RPC 协议 / 应用错误仍返回 200；只有 JSON 解析失败返回 400 + `-32700`。
+- 无 `SessionRepository` 时返回 `4000`；未知 session 返回 `4004`。
 
 ### 3.2 SSE
 
-- `GET /api/v1/events?session_id=...`；Web 用 Cookie，CLI 用 Bearer + `fetch` 流。
-- 事件：`turn.start` / `message.delta` / `message.done` / `tool.call` / `tool.result` / `turn.end` / `budget.warning` / `budget.exceeded` / `error` / `push` / `heartbeat`。
-- 预算事件字段见 [`budget-guard.md`](budget-guard.md) §4；gateway 只负责发，不解释策略。
-- `id` = dsh 事件 id；支持 `Last-Event-ID` 从 dsh 日志重放；缺口发 `resync`，客户端重取会话。
-- 心跳 15s；`retry: 3000`；代理关 buffering（Caddy `flush_interval -1`），`X-Accel-Buffering: no`。
-- 一个客户端一个 SSE；同会话多客户端广播；连接断开不取消 turn（turn 由 gateway 托管）。
-- 事件只带摘要 / 引用；正文在 dsh 事件日志，SSE 不复制全量历史。
+- `GET /api/v1/events?session_id=...`；Web 用 Cookie，CLI 用 Bearer + `fetch` 流（`EventSource` 不能自定义 header）。
+- 连接后先发 `ready {session_id}`；此后该 session 的 turn 事件广播给所有订阅者。
+- 事件（derived，不是 dsh 原始 notification）：
+
+| event | data | 触发 |
+|---|---|---|
+| `turn.start` | `{turn_id, session_id, turn}` | dsh `turn/start` |
+| `step.start` / `step.end` | `{turn_id, step}` | dsh `step/start` / `step/end` |
+| `message.done` | `{turn_id, step, text, message}` | dsh `assistant/message`；按 step 到达 |
+| `tool.call` | `{turn_id, step, call_id, name, arguments}` | dsh `tool/call` |
+| `tool.result` | `{turn_id, step, call_id, is_error, content}` | dsh `tool/result` |
+| `session.title` | `{turn_id, title}` | dsh `session/title` |
+| `turn.end` | `{turn_id, session_id, status, finish_reason?, budget?}` | gateway 在 turn 收尾时发一次；`status = ok / cancelled / budget / error` |
+| `budget.warning` / `budget.exceeded` | 见 [`budget-guard.md`](budget-guard.md) §4 | gateway |
+| `error` | `{code, message, turn_id?}` | budget prepare 失败 / harness 失败 |
+| `resync` | `{session_id, reason: "history_gap"}` | `Last-Event-ID` 已不在内存 ring |
+| `heartbeat` | `{time}` | 15s，无 `id`，不更新 `Last-Event-ID` |
+
+- `id = d:<session_id>:<seq>` 或 `g:<session_id>:<boot>:<n>`；`d` 用 dsh `seq`，`g` 的 `boot` 是 gateway 进程启动标识（跨重启不复用），`n` 是进程内计数。
+- 每个 session 保留最近 500 帧的内存 ring；`Last-Event-ID` 命中则从下一帧重放，未命中发 `resync` 后只发新帧。gateway 重启 / ring 淘汰都会触发 `resync`，客户端应重取历史（历史 RPC 随 M1-2 CLI 落地）。
+- **没有 token 级 delta**：dsh SDK 只向宿主转发已提交的 session event（`assistant/message` 在 step 结束时才有完整内容），v1 不做假流式；CLI/Web 按 step 渲染。
+- 一个客户端一个 SSE；同会话多客户端广播；连接断开不取消 turn（turn 由 gateway 托管）。要停止必须显式 `chat.cancel`。
+- 客户端应先连 SSE 再 `chat.send`；先发后连可能错过 `turn.start`，只能靠 `session.list` / 历史补齐。
+- 心跳 15s；`retry: 3000`；代理关 buffering（Caddy `flush_interval -1`），响应头 `X-Accel-Buffering: no`。
+- 事件只带当轮内容 / 摘要；SSE 不复制全量历史；ring 只服务断线重连，不是第二个事件日志。
+- **取消是 best-effort**：运行中的 turn 由 gateway 写 cancel directive，budget-guard 轮询 / 下一个 `agent/pre-step` 执行；机制、延迟与边界以 [`budget-guard.md`](budget-guard.md) §4 为准。dsh SDK 没有 cancel RPC，这是现有版本能做到的最短路径；最多多跑一个 step 的模型调用。
 
 ### 3.3 REST / 静态
 
@@ -77,9 +120,9 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 - `POST /api/v1/auth/login` / `logout`；`GET /api/v1/auth/me`。
 - `GET /` 静态 Web；`/assets/*` 长缓存；`index.html` no-cache；未知路径 fallback `index.html`（`/api/*` 除外）。
 
-### 3.4 M0 实现：gateway 在一轮请求里的作用
+### 3.4 M0 兼容路由：gateway 在一轮请求里的作用
 
-v1 的 `chat.send` / `turn_id` / 独立 SSE 通道尚未实现；M0 两个路由直接托管一次 run，职责在 M1 不变。
+M1-1c 起新客户端走 `chat.send` + `/api/v1/events`。M0 的两个路由暂时保留，CLI/Web 迁移完成后删除；它们仍直接托管一次 run，不写 SSE ring。
 
 | 路由 | 形态 |
 |---|---|
@@ -152,20 +195,21 @@ same session, second request → 409 session_busy（不排队）
 - 预算停止优先：`budget:*` + attempt 失败 → 429，失败进 `detail`。
 - provider：默认 `opencode-go`（pi-ai / OpenAI-compatible）→ `deepseek-v4.1-flash`；`MARVIS_PROVIDER` / `MARVIS_MODEL` 可覆盖。
 - 启动：读仓库根 `.env`；`MARVIS_WORKSPACE` 默认仓库根。
+- dsh 冷启动：本机实测 21.8–28.0s（`--dump-config` 6.5s），SDK `initializeTimeoutMs` 默认 10s 会误判超时；gateway 默认 60s，`MARVIS_DSH_INIT_TIMEOUT_MS` 可覆盖。
 - 证据：[`M0-RETRO.md`](../M0-RETRO.md)；工具权限：[`tools.md`](tools.md)。
 
 ## 4. 认证与安全
 
-- **模式**：`AUTH_MODE=local`（只绑 `127.0.0.1`，无登录）| `password`（远程 / 云）。
+- **模式**：`AUTH_MODE=local`（只绑 loopback，无登录）| `password`（远程 / 云）。
 - 安全阀：`local` 模式检测到非 loopback `HOST` → 拒绝启动，防误暴露。
-- 密码：Node 内置 `scrypt`（无原生依赖）或 argon2；只存 `AUTH_PASSWORD_HASH`；不存明文。
-- Web：登录成功发 JWT（HS256，`aud=web`，30 天），`HttpOnly; SameSite=Strict; Secure`（远程）；登出清 Cookie；轮换 `AUTH_SECRET` 即全端失效。
-- CLI：`marvis login` 取 JWT（`aud=cli`），存 `~/.config/marvis/config.json`（0600）；`marvis logout` 删除。
-- CSRF：Cookie 认证的写请求要求 `X-Marvis-CSRF: 1` + SameSite；CLI Bearer 不需要。
+- 密码：Node 内置 `scrypt`（N=16384, r=8, p=1）；只存 `AUTH_PASSWORD_HASH`；不存明文。生成：`pnpm auth:hash` 从 stdin 读取，输出 `scrypt$...`。
+- Web：`POST /api/v1/auth/login` 成功发 JWT（HS256，`aud=web`，默认 30 天），`HttpOnly; SameSite=Strict; Secure`；`/auth/logout` 清 Cookie；轮换 `AUTH_SECRET` 即全端失效。
+- CLI：登录时 `client="cli"` 取 JWT（`aud=cli`），由 CLI 存 `~/.config/marvis/config.json`（0600）；请求用 `Authorization: Bearer`。
+- CSRF：Cookie 认证的写请求要求 `X-Marvis-CSRF: 1` + SameSite；CLI Bearer 不需要。`/auth/logout` 为公开端点（只清 Cookie），不要求 CSRF。
 - CORS：生产同源；开发用 Vite proxy；不开 `*`。
-- 限流：登录 5 次/分/IP；RPC 120 次/分/会话；内存计数，429；不引入 Redis。
+- 限流：登录 5 次/分/IP；`password` 模式下 RPC 120 次/分/audience+IP；内存计数，429；不引入 Redis。
 - 请求体上限 1MB；只收 JSON；SSE 不收 body。
-- 响应头：CSP、HSTS（远程）、`X-Content-Type-Options`、`Referrer-Policy`、`frame-ancestors 'none'`。
+- 响应头：`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`；CSP / HSTS 等 Web / 云上线时补。
 - 日志脱敏：`authorization` / `cookie` / `password` / `token` 不入日志；不记录会话正文。
 - L3：外部动作（发消息 / 发邮件 / 开放接口写）仍先问；gateway 只传递审批，不自动执行。
 - 远程访问：优先 Tailscale / Caddy 内网；不直接暴露公网；云上只开 443。
@@ -194,6 +238,20 @@ usage_daily (
 )
 ```
 
+**M1 实现（2026-11-27）**
+
+- `SqliteSessionRepository`：`node:sqlite`，WAL + `busy_timeout`；schema 版本用 `PRAGMA user_version`。
+- 启动：扫描 `DSH_HOME/sessions/*/*/session.v4.jsonl`，从 `session` / `session/title` / `user/message` / 事件时间重建索引。
+- turn 后：从 `RunResult.events` 更新 `title` / `last_event_at`；回复前写入，失败只记日志，不影响 turn。
+- M1 暂以 `dsh_session_id` 作为 `id`；保留双列，以后换 gateway 自造 id 时不改客户端。
+- 解析失败的文件跳过；本轮存在跳过时不做 missing 归档，避免临时读失败误归档。
+
+| 时机 | 动作 |
+|---|---|
+| 启动 | 全量扫描 → upsert；日志缺失 → `archived` |
+| turn 后 | 从事件更新标题 / 最后事件时间 |
+| 手动归档 | 只改 `status`，不删 dsh 日志 |
+
 约束：
 - 两张都是**投影**，dsh 事件日志是真相；可从日志重建。
 - `gateway_sessions` 只存标题 / 归档状态等用户元数据；不复制正文；dsh 日志缺失 → `archived`。
@@ -201,7 +259,22 @@ usage_daily (
 - 会话删除 = `archived`，不物理删 dsh 日志；物理清理走单独导出 / 清理命令。
 - 认证不建表：JWT + 环境变量；单用户不需要用户表 / 角色表。
 - `gateway_sessions` 加 `(status, last_event_at)` 索引；`usage_daily` 按 `day` 查询。
-- 不存 SSE 历史；重放来自 dsh 日志。
+- 不存 SSE 历史；`/api/v1/events` 只用进程内 500 帧 ring 服务短断线，完整历史仍在 dsh 日志。
+
+**M1-1c 实现（2026-11-27）**
+
+| 文件 | 职责 |
+|---|---|
+| `event-bus.ts` | 每 session 500 帧 ring、订阅广播、`Last-Event-ID` 重放 / `resync` |
+| `turn-runner.ts` | 后台 turn、`turn_id`、事件映射、`chat.cancel`、cancel directive 写 / 清 |
+| `turn-registry.ts` | 幂等窗口扩展为 `turn_id` 索引；记录 `cancelRequested` / settled |
+| `rpc.ts` | `chat.send` / `chat.cancel` 参数校验与错误映射 |
+| `app.ts` | `GET /api/v1/events`；把 `/rpc` 接到 turn runner |
+
+- turn 在 `chat.send` 返回后异步跑：`gate.enter` → 清旧 cancel → `budget.prepare(turn_id)` → `session.run` → 索引 / 记账 → 发 `turn.end` → 清 directive / 释放 gate。
+- turn 状态只存内存：gateway 重启后无法 `chat.cancel` 旧 turn；dsh 日志仍可 resume。
+- 错误分两段：参数 / 忙 / 未知 session 在 RPC 同步返回；provider / 预算 / 取消在 SSE 异步返回。
+- `turn.end` 由 gateway 统一发一次，dsh 原始 `turn/end` 不直接透传；`status` 映射见 §3.2。
 
 ## 6. CLI / Web
 
@@ -209,7 +282,7 @@ usage_daily (
 
 - 薄客户端：不内嵌 coach / 记忆 / 调度逻辑；全部走 gateway。
 - 命令：`marvis login` / `logout` / `chat` / `today` / `dump` / `review` / `memory search` / `config`。
-- 本地模式：默认 `http://127.0.0.1:3000`；远程 `--url https://...` 或配置。
+- 本地模式：默认 `http://127.0.0.1:8787`；远程 `--url https://...` 或配置。
 - 流式：`fetch` 读 SSE；断线重连；Ctrl-C 取消本地渲染，不误杀 turn（`chat.cancel` 显式调用）。
 - 输出：纯文本 / Markdown；不搞 TUI 重框架；`commander` + `@clack/prompts` 够用。
 - Token 文件权限 0600；不把 token 写进 shell history / 日志。
@@ -227,9 +300,9 @@ usage_daily (
 
 ### 7.1 本地（v1 主）
 
-- 开发：`pnpm dev`（gateway + Vite）；`AUTH_MODE=local`；SQLite `data/marvis.db`；dsh 日志 `data/sessions/`。
+- 开发：`pnpm dev`（gateway + Vite）；`AUTH_MODE=local`；SQLite `data/marvis.db`；dsh 日志 `data/dsh/sessions/`。
 - 生产：`docker compose up -d`；`app` 容器 + 可选 `caddy`；数据卷 `E:\marvis-data:/data`（Windows）。
-- 访问：`http://127.0.0.1:3000`；手机 / 另一台机器用 Tailscale；不映射公网端口。
+- 访问：`http://127.0.0.1:8787`；手机 / 另一台机器用 Tailscale；不映射公网端口。
 - 备份：每日 `VACUUM INTO` SQLite + tar `sessions/` + 配置（不含密钥）→ 数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`）；保留 7 日 + 4 周。
 - 恢复：`scripts/restore.sh`；每季度演练一次；备份文件含个人信息，放本地 E 盘 / 加密盘。
 
@@ -246,11 +319,15 @@ usage_daily (
 
 | env | 说明 |
 |---|---|
-| `HOST` / `PORT` | 默认 `127.0.0.1:3000`；远程才 `0.0.0.0` |
+| `HOST` / `PORT` | 默认 `127.0.0.1:8787`；远程才 `0.0.0.0` |
 | `MARVIS_DATA_DIR` | 数据目录；容器内 `/data`，本机 `E:\marvis-data` |
+| `MARVIS_DB_PATH` | 覆盖 SQLite 文件路径；测试 / 特殊部署用 |
 | `AUTH_MODE` | `local` / `password` |
-| `AUTH_SECRET` | JWT 签名密钥，32+ 字节 |
-| `AUTH_PASSWORD_HASH` | scrypt / argon2 哈希；不存明文 |
+| `AUTH_SECRET` | JWT 签名密钥，32+ 字节；`password` 必填 |
+| `AUTH_PASSWORD_HASH` | scrypt 哈希；`pnpm auth:hash` 生成；不存明文 |
+| `AUTH_TOKEN_TTL_SECONDS` | JWT 有效期，默认 30 天 |
+| `AUTH_COOKIE_SECURE` | 默认 `true`；本地 HTTP 调试设 `false` |
+| `AUTH_COOKIE_NAME` | 默认 `marvis_session` |
 | `DATABASE_URL` | SQLite 文件或 Turso URL |
 | `DATABASE_AUTH_TOKEN` | Turso token；本地空 |
 | `PUBLIC_BASE_URL` | 远程 Web / Cookie / 链接用 |
@@ -320,6 +397,12 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-11-28：v0.10，M1-1c review 修复：`chat.send` 显式 `session_id` 先查索引，未知 → 4004（`client_msg_id` 重放优先）；`g:` SSE id 加进程 boot 标识，重启后的旧 id 不会误命中；排队 turn 取消立即 settle + `turn.end`（gate 槽位仍按全局串行释放）；增量索引不再用 user message 回填标题；`blocked` / 非用户 `aborted` 的 `turn.end` 改为 `error` + code。真实 provider 复验：新建 / 二次 send 均 `ok`，未知 session 4004，mid-turn cancel 只产生一个 `cancelled` 终帧。
+- 2026-11-27：v0.9，M1-1c 真实 provider 验证：`chat.send` 后台执行 + `/api/v1/events` 逐事件推送 + `Last-Event-ID` 重放通过；mid-turn `chat.cancel` 返回 `cancelled=true`，`turn.end` = `cancelled`；`turn_id` 未知 / 非法参数分别返回 4004 / -32602；dsh 冷启动实测 21.8–28.0s，SDK 初始化超时改为默认 60s（`MARVIS_DSH_INIT_TIMEOUT_MS`）。
+- 2026-11-27：v0.8，M1-1c 后台 turn 与独立 SSE：`chat.send` 立即返回 `{turn_id, session_id}`；`/api/v1/events` 按 session 广播 derived 事件，500 帧 ring 支持 `Last-Event-ID` 重放，缺口 `resync`；`chat.cancel` 对排队 turn 立即生效、对运行中 turn 通过 cancel directive + budget-guard 轮询 best-effort；确认 dsh SDK 无 cancel RPC，也没有 token 级 delta，SSE 按 step 发 `message.done`。
+- 2026-11-27：v0.7，M1-1b 单用户鉴权：scrypt 密码哈希、HS256 JWT（web Cookie / cli Bearer）、CSRF、登录限流、本地 loopback 安全阀、1MB 请求体上限、安全响应头；取消 `session.create`，新会话由 `chat.send` 隐式创建。
+- 2026-11-27：v0.6，M1-1a JSON-RPC 会话 API：标准 envelope / 错误码；`session.list` / `archive` / `resume` 接 `SessionRepository`；`session.create` / `chat.*` 留到下一刀；参数手写校验，Zod 延后。
+- 2026-11-27：v0.5，M1-0 存储 / 会话索引：选定 Node 24 内置 `node:sqlite` + `SessionRepository`；启动扫描 dsh JSONL 重建 `gateway_sessions`，turn 后从事件增量更新；端口统一 8787。
 - 2026-11-27：v0.4，补 M0 机制说明：gateway 职责、一轮调用顺序、RunGate 全局串行与同 session 409、TurnRegistry 的 owner / attach / settle / TTL / 重启边界；实测证据移到 [`M0-RETRO.md`](../M0-RETRO.md)。
 - 2026-11-27：M0 当前实现入档：`/api/v1/chat` + `/chat/stream` 的 `clientMsgId` 幂等（TurnRegistry，owner / attach，5 分钟窗口，409 `client_msg_in_use`）、`sessionId` 先 resume 后新建、opencode-go（pi-ai，OpenAI-compatible）provider 配置、预算停止优先于 attempt 失败（`detail` 字段）；明确 gateway 重启会丢幂等窗口。
 - 2026-11-25：gateway / cli / web / infra 对齐。决定：本地优先、云就绪；v1 入口 CLI + Web；Hono 薄 BFF；SSE + JSON-RPC；单用户 auth（local / password）；2 张投影表；Docker + Caddy；不用开源网关产品（Kong / LiteLLM / Open WebUI / Keycloak）；IM / 移动端延后。

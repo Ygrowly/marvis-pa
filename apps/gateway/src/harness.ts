@@ -71,6 +71,21 @@ export function resolveDshHome(): string {
   return process.env.DSH_HOME ?? path.join(repoRoot, 'data', 'dsh');
 }
 
+/** dsh profile boot on Windows has been measured at 20-30s; the SDK default of 10s is too tight. */
+const DEFAULT_INITIALIZE_TIMEOUT_MS = 60_000;
+
+function initializeTimeoutMs(): number {
+  const raw = process.env.MARVIS_DSH_INIT_TIMEOUT_MS;
+  if (raw === undefined) {
+    return DEFAULT_INITIALIZE_TIMEOUT_MS;
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error('MARVIS_DSH_INIT_TIMEOUT_MS must be a positive integer');
+  }
+  return value;
+}
+
 export function createHarness(): ChatHarness {
   const harness = new DeepSeekHarness({
     profile: process.env.MARVIS_DSH_PROFILE ?? 'sdk-minimal',
@@ -78,6 +93,7 @@ export function createHarness(): ChatHarness {
     cwd: process.env.MARVIS_WORKSPACE ?? repoRoot,
     provider: process.env.MARVIS_PROVIDER ?? 'opencode-go',
     model: process.env.MARVIS_MODEL ?? 'deepseek-v4.1-flash',
+    initializeTimeoutMs: initializeTimeoutMs(),
   });
   /** Sessions this harness created; the runtime already holds them open. */
   const created = new Set<string>();

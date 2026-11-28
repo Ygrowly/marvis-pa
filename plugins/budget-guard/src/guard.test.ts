@@ -267,3 +267,137 @@ describe('BudgetGuard', () => {
     expect(cancel).toHaveBeenCalledWith({ kind: 'hook', reason: 'budget:steps' });
   });
 });
+
+describe('BudgetGuard user cancel', () => {
+  let session: Session;
+  let cancel: ReturnType<typeof vi.fn>;
+  let agent: Agent;
+  let guard: BudgetGuard;
+  let readCancel: Mock<(sessionId: string) => unknown>;
+  let readDirective: Mock<(sessionId: string) => unknown>;
+  let now: number;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 26, 12, 0, 0, 0));
+    now = Date.now();
+
+    session = { id: SESSION_ID } as unknown as Session;
+    cancel = vi.fn();
+    agent = { session, cancel } as unknown as Agent;
+    readCancel = vi.fn(() => undefined);
+    readDirective = vi.fn(() => makeDirective());
+
+    guard = new BudgetGuard({
+      now: () => Date.now(),
+      readDirective,
+      readCancel,
+      projectedNextPromptTokens: () => 0,
+      getAgent: () => agent,
+      logger: { warn: () => {} },
+    });
+  });
+
+  afterEach(() => {
+    guard.dispose();
+    vi.useRealTimers();
+  });
+
+  function makeDirective(overrides: Partial<BudgetDirective> = {}): BudgetDirective {
+    return {
+      version: DIRECTIVE_VERSION,
+      sessionId: SESSION_ID,
+      turnId: 'turn-1',
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 3_600_000,
+      maxSteps: 8,
+      maxTurnMs: 600_000,
+      dailyUsedTokens: 0,
+      dailyLimitTokens: 300_000,
+      dailyResetAt: nextMidnight(Date.now()),
+      ...overrides,
+    };
+  }
+
+  function makeCancel(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      version: 1,
+      sessionId: SESSION_ID,
+      turnId: 'turn-1',
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      ...overrides,
+    };
+  }
+
+  function startTurn(): void {
+    guard.onSessionEvent(session, {
+      type: 'turn/start',
+      seq: 1,
+      time: Date.now(),
+      data: { turn: 1 },
+    } as unknown as SessionEvent);
+  }
+
+  it('polls the cancel directive and stops with kind user', () => {
+    startTurn();
+    readCancel.mockReturnValue(makeCancel());
+
+    vi.advanceTimersByTime(250);
+
+    expect(cancel).toHaveBeenCalledWith({ kind: 'user' });
+  });
+
+  it('ignores a cancel for another turn or an expired request', () => {
+    startTurn();
+    readCancel.mockReturnValue(makeCancel({ turnId: 'turn-other' }));
+    vi.advanceTimersByTime(250);
+    expect(cancel).not.toHaveBeenCalled();
+
+    readCancel.mockReturnValue(makeCancel({ expiresAt: Date.now() }));
+    vi.advanceTimersByTime(250);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it('checks the directive at pre-step too', async () => {
+    startTurn();
+    readCancel.mockReturnValue(makeCancel());
+    const next = vi.fn(async (): Promise<PreStepDecision> => ({ kind: 'enter', messages: [] }));
+
+    const decision = await guard.onPreStep(
+      { agent, turn: 1, step: 1, signal: new AbortController().signal },
+      next,
+    );
+
+    expect(decision).toEqual({ kind: 'reject' });
+    expect(next).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledWith({ kind: 'user' });
+  });
+
+  it('falls back to issue time when the budget directive has no turnId', () => {
+    readDirective.mockReturnValue(makeDirective({ turnId: undefined }));
+    startTurn();
+    readCancel.mockReturnValue(makeCancel({ issuedAt: now - 10_000 }));
+
+    vi.advanceTimersByTime(250);
+    expect(cancel).not.toHaveBeenCalled();
+
+    readCancel.mockReturnValue(makeCancel({ issuedAt: now }));
+    vi.advanceTimersByTime(250);
+    expect(cancel).toHaveBeenCalledWith({ kind: 'user' });
+  });
+
+  it('stops polling after turn/end', () => {
+    startTurn();
+    guard.onSessionEvent(session, {
+      type: 'turn/end',
+      seq: 2,
+      time: Date.now(),
+      data: { turn: 1, reason: { kind: 'completed' } },
+    } as unknown as SessionEvent);
+
+    readCancel.mockReturnValue(makeCancel());
+    vi.advanceTimersByTime(1_000);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+});

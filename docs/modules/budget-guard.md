@@ -1,7 +1,7 @@
 # budget-guard · 预算守卫
 
 > M0 第一个自研 dsh 插件。边界、口径、状态机、配置与验收。
-> 状态：v0.10（2026-11-27，补日账本 / directive 机制说明；真实 provider 下三条停止路径已验证）。
+> 状态：v0.13（2026-11-28，review 修复：用户取消对齐 dsh stop，去掉 `keepInbox`）。
 
 ## 1. 边界
 
@@ -13,6 +13,7 @@
 - 100% 强制停止；80% 预警的策略口径。
 - 停止原因的结构化记录：`budget:steps` / `budget:time` / `budget:tokens`。
 - 每轮预算指令（directive）的消费方：从网关读取本轮生效上限。
+- 用户取消在 loop 内的执行：读 cancel directive，调 `agent.cancel({kind:'user'})`（best-effort，延迟 ≤250ms 或下一个 pre-step）。
 
 **不拥有**
 
@@ -25,9 +26,9 @@
 
 **接口**
 
-- 上游：gateway 在 `run()` 前写 `budget/directives/<sessionId>.json`；插件只读，不写共享状态。
+- 上游：gateway 在 `run()` 前写 `budget/directives/<sessionId>.json`；`chat.cancel` 时写 `cancel/directives/<sessionId>.json`。插件只读，不写共享状态。
 - dsh：`agent/pre-step` 检查并取消 / 拒绝；`session/event` 观察 turn / step / usage；`ctx.sessionProjections.snapshot(session, ['contextPressure']).values.contextPressure?.projectedTokens` 读取下一步 prompt 投影（`ctx.tokenMeter.contextPressure()` 不返回该字段）。
-- 下游：停止原因写入 `turn/end.reason`（`aborted` + `hook` reason）；gateway 映射成 `budget_exceeded` 并发预警；CLI/Web 只负责展示。
+- 下游：停止原因写入 `turn/end.reason`（预算 = `aborted` + `hook` reason；用户取消 = `aborted` + `user`）；gateway 映射成 `budget_exceeded` / `cancelled`；CLI/Web 只负责展示。
 
 ## 2. 术语
 
@@ -132,9 +133,25 @@ idle
 ```
 
 - `pre-step` 里取消的同时返回 `{ kind: 'reject' }`；只返回 reject 不 cancel 会得到 `blocked`，不是预算停止（dsh 源码行为）。所以 **pre-step 必须先 `agent.cancel` 再 reject**。失败 attempt / compaction 没有 pre-step 可返回，只 `cancel`；成功 message 只标记，下一步 pre-step 再 cancel + reject。
-- 停止原因：`budget:steps` / `budget:time` / `budget:tokens`。
-- turn 结束形态：`turn/end.reason = { kind: 'aborted', reason: { kind: 'hook', reason: 'budget:*' } }`。
+- 停止原因：`budget:steps` / `budget:time` / `budget:tokens` / `user`。
+- turn 结束形态：预算 = `turn/end.reason = { kind:'aborted', reason:{ kind:'hook', reason:'budget:*' } }`；用户取消 = `{ kind:'aborted', reason:{ kind:'user' } }`。
 - `agent.cancel` 默认清空该 turn 的排队消息。M0 CLI 一次一个 prompt，不受影响；Web 并发输入在 M1 处理。
+
+**用户取消（best-effort）**
+
+```text
+gateway: chat.cancel(turn_id)
+  -> 排队中：直接置 cancelRequested，不启动 run
+  -> 运行中：写 cancel/directives/<sessionId>.json {turnId, expiresAt}
+budget-guard: turn/start 时起 250ms 轮询
+  -> 读到 cancel.turnId == 本轮 turnId 且未过期
+  -> agent.cancel({kind:'user'})；pre-step 同样检查一次
+  -> turn/end = aborted/user；gateway 发 turn.end {status:'cancelled'}
+```
+
+- dsh SDK 没有暴露 cancel RPC；插件轮询是跨进程（gateway → dsh runtime）唯一不碰内核的通道。
+- `turnId` 从 budget directive 带入；不匹配 / 过期 / 损坏的 cancel 一律忽略，避免上一轮的文件误杀下一轮。
+- 取消不保证零成本：已发出的模型请求可能继续到返回；最多多跑一个 step。工具执行中的中断由 `agent.cancel` 负责（与时间预算同一路径）。
 
 **停止时机（按预算类型）**
 
@@ -144,14 +161,16 @@ idle
 
 **turn/end 映射**
 
-| `turn/end.reason` | gateway |
+| `turn/end.reason` | gateway（HTTP / SSE） |
 |---|---|
 | `completed` | `ok` |
-| `aborted` + `hook:budget:steps|time|tokens` | `budget_exceeded` + `budget` |
-| `aborted` + `user` | `cancelled` |
-| `aborted` + `parent` / `disposed` | `internal` |
-| `blocked` | `blocked`（其它 hook 拒绝） |
-| `error` | `provider_error` / `tool_error` |
+| `aborted` + `hook:budget:*` | HTTP 429 `budget_exceeded`；SSE `budget` |
+| `aborted` + `user` | SSE `cancelled` |
+| `aborted` + parent / disposed / 其它 hook | SSE `error` + code `turn_aborted` |
+| `blocked` | SSE `error` + code `blocked` |
+| `error` | `harness_error` |
+
+完整 SSE 字段见 [`gateway.md`](gateway.md) §3.2。
 
 **directive 缺失/过期**
 
@@ -251,6 +270,7 @@ pending key ──┘
 {
   "version": 1,
   "sessionId": "session-...",
+  "turnId": "turn-...",
   "issuedAt": 1760000000000,
   "expiresAt": 1760000660000,
   "maxSteps": 8,
@@ -262,8 +282,26 @@ pending key ──┘
 ```
 
 - 字段语义：`dailyUsedTokens` 是 turn 开始前的快照；本轮用量由插件累加，避免与 gateway 日账本重复计数。`expiresAt = issuedAt + maxTurnMs + directiveGraceMs`（默认 grace 60s）；插件在 `turn/start` 读一次，只比较 `expiresAt`。
+- `turnId` 可选：`chat.send` 的新 turn 会带；M0 兼容路由可省略。插件只在 cancel 匹配时用。
 - 插件的校验：缺失 / 过期 / 损坏 / 超硬上限一律回退默认值并记 `budget_directive_missing`；硬上限在插件侧再校验一次，防止文件被篡改放大预算。
 - 写入 / 删除时机与失败处理见 §4；directive 不含密钥、不写模型可见内容。
+
+### Cancel directive（gateway 写，插件读）
+
+路径：`$DSH_HOME/cancel/directives/<sessionId>.json`
+
+```json
+{
+  "version": 1,
+  "sessionId": "session-...",
+  "turnId": "turn-...",
+  "issuedAt": 1760000000000,
+  "expiresAt": 1760000060000
+}
+```
+
+- TTL 60s；gateway 在每轮开始前 / 结束后删除，插件不删除。
+- 校验：`sessionId` 匹配、`turnId` 非空、未过期；运行中的 turn 只接受与本轮 `turnId` 相同的取消。
 
 ### 插件配置（profile patch）
 
@@ -273,8 +311,10 @@ pending key ──┘
       name: '@marvis/budget-guard'
       config:
         directivesDir: !!js dshHomePath('budget/directives')
+        cancelDir: !!js dshHomePath('cancel/directives')
 ```
 
+- `cancelDir` 可选；不配则不启用用户取消轮询，预算行为不变。
 - 插件入口 `plugins/budget-guard/src/plugin.ts`：`name = 'budget-guard'`、`inject = ['agents', 'sessionProjections']`、`apply(ctx, config)`；`agent/pre-step` 监听用 `{ prepend: true }`，先于 compaction 的 pre-step。
 - 基础预算 / 硬上限是代码常量（`DEFAULT_LIMITS` / `HARD_CAPS`），不是插件配置；否则改 profile 就能放大上限。gateway 通过 directive 在硬上限内给出本轮生效值。
 - 安装：`dsh plugin --profile sdk-minimal add link:<repo>/plugins/budget-guard`，再在 profile 用户层 `cordis.patch.yml` 加上面的 insert；也可用 SDK `DeepSeekHarness({ patches: [...] })` 做一次性叠加。
@@ -303,6 +343,7 @@ pending key ──┘
 
 - 单轮步数、单轮时间、每日 token。
 - 80% 预警（gateway 发）、100% 停止（插件执行）。
+- 用户取消（gateway 写 directive，插件 best-effort 执行）。
 - CLI `--session` / `--extra-steps` / `--extra-minutes` / `--extra-tokens`。
 - 停止原因结构化，预算停止与供应商限流分开。
 - 日账本计入重试与压缩摘要；usage 缺失可观测。
@@ -340,6 +381,7 @@ pending key ──┘
 
 **仍未验证**
 
+- 用户取消的真实 provider 端到端已验证（2026-11-27，opencode-go / `deepseek-v4.1-flash`）：mid-turn `chat.cancel` 返回 `cancelled=true`，SSE 随后收到 `turn.end {status:"cancelled", finish_reason:"aborted"}`，且没有 `message.done`；排队 turn 的取消仍只有单测覆盖。
 - 失败 attempt 的 cancel / replay：provider refusal 未稳定复现。
 - `compaction/summary` 的 `usage` 与 prepend 顺序：compaction 属 M2，真实触发 NOT VERIFIED。
 - `assistant/attempt` 重试时最后一个 usage chunk 的完整性。
@@ -348,6 +390,9 @@ pending key ──┘
 
 ## 8. 变更记录
 
+- 2026-11-28：v0.13，用户取消对齐 dsh 自带 stop：`agent.cancel({kind:'user'})` 清空该 turn 的排队消息（去掉 `keepInbox`）；`turn/end` 映射表与 gateway SSE 状态对齐。
+- 2026-11-27：v0.12，用户取消端到端验证（真实 provider）：mid-turn `chat.cancel` → `turn.end` = `aborted/user` → SSE `cancelled`；排队取消仍为单测覆盖。
+- 2026-11-27：v0.11，用户取消：cancel directive（`cancelDir` 配置）纳入插件；250ms 轮询 + pre-step 检查，`agent.cancel({kind:'user'})`；budget directive 增可选 `turnId` 防上一轮取消误杀下一轮。
 - 2026-11-27：v0.10，补「每日账本 + directive」机制说明：职责分工、一轮 8 步时序、pending 覆盖层、计数口径、为什么扫描而非进程内累加；directive 数据模型去重。
 - 2026-11-27：v0.9，真实 provider（opencode-go / `deepseek-v4.1-flash`）实测：step 8/8 停止、token 预检停止、成功 message 超限后下一步停止（超支 84）、真实 usage 入账、mid-turn kill 后 resume；失败 attempt / compaction / 时间预算仍未验证。
 - 2026-11-27：v0.8，预算停止优先于 attempt 失败：同时出现 `budget:*` 与 provider 错误时仍返回 429 `budget_exceeded`，失败信息放 `detail`（流式同理）；gateway 单测覆盖非流式 / 流式两条路径。

@@ -1,8 +1,16 @@
 import type { HarnessNotification, RunResult } from '@deepseek-ai/dsh-sdk-client';
 import { describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
-import { type BudgetDirective, BudgetExtraError, type ChatBudget } from './budget.js';
+import { type AuthService, createAuthService, hashPassword } from './auth.js';
+import {
+  type BudgetDirective,
+  BudgetExtraError,
+  type ChatBudget,
+  type SessionEventLike,
+} from './budget.js';
+import { SessionEventBus } from './event-bus.js';
 import { type ChatHarness, extractFailure } from './harness.js';
+import { SqliteSessionRepository } from './session-store.js';
 import type { BudgetWarning } from './warnings.js';
 
 const TEST_DIRECTIVE: BudgetDirective = {
@@ -16,6 +24,20 @@ const TEST_DIRECTIVE: BudgetDirective = {
   dailyLimitTokens: 300_000,
   dailyResetAt: 0,
 };
+
+const AUTH_PASSWORD = 'test-password';
+const AUTH_HASH = hashPassword(AUTH_PASSWORD);
+
+function passwordAuth(): AuthService {
+  return createAuthService({
+    mode: 'password',
+    secret: 's'.repeat(40),
+    passwordHash: AUTH_HASH,
+    tokenTtlSeconds: 60,
+    cookieSecure: false,
+    cookieName: 'marvis_session',
+  });
+}
 
 function fakeBudget(
   calls: string[] = [],
@@ -264,28 +286,201 @@ describe('gateway app', () => {
     });
   });
 
-  it('echoes rpc params', async () => {
+  it('reports database health when a session repository is wired', async () => {
+    const sessions = new SqliteSessionRepository(':memory:');
+    try {
+      const res = await createApp({ budget: fakeBudget(), sessions }).request('/api/v1/health');
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toMatchObject({ ok: true, db: 'ok' });
+    } finally {
+      await sessions.close();
+    }
+  });
+
+  it('serves session.list over JSON-RPC', async () => {
+    const sessions = new SqliteSessionRepository(':memory:');
+    try {
+      await sessions.upsertSession({ dshSessionId: 'sess-1', title: 'First' });
+      const res = await createApp({ budget: fakeBudget(), sessions }).request('/api/v1/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'req-1',
+          method: 'session.list',
+          params: {},
+        }),
+      });
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toMatchObject({
+        jsonrpc: '2.0',
+        id: 'req-1',
+        result: {
+          sessions: [{ id: 'sess-1', title: 'First', status: 'active' }],
+        },
+      });
+    } finally {
+      await sessions.close();
+    }
+  });
+
+  it('returns a JSON-RPC invalid-request error for a missing method', async () => {
     const res = await createApp({ budget: fakeBudget() }).request('/api/v1/rpc', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: 'req-1', method: 'echo', params: { text: 'hi' } }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 'req-2' }),
     });
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({
-      id: 'req-1',
-      ok: true,
-      method: 'echo',
-      echoed: { text: 'hi' },
+    await expect(res.json()).resolves.toMatchObject({
+      jsonrpc: '2.0',
+      id: 'req-2',
+      error: { code: -32600 },
     });
   });
 
-  it('rejects a request without method', async () => {
+  it('returns parse error for malformed JSON', async () => {
     const res = await createApp({ budget: fakeBudget() }).request('/api/v1/rpc', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: 'req-2' }),
+      body: '{',
     });
     expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toMatchObject({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32700 },
+    });
+  });
+
+  it('reports local auth in local mode', async () => {
+    const res = await createApp({ budget: fakeBudget() }).request('/api/v1/auth/me');
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      ok: true,
+      mode: 'local',
+      aud: 'local',
+      via: 'local',
+    });
+  });
+
+  it('rejects password-mode API calls without a token', async () => {
+    const app = createApp({ budget: fakeBudget(), auth: passwordAuth() });
+    const res = await app.request('/api/v1/rpc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session.list' }),
+    });
+    expect(res.status).toBe(401);
+    await expect(res.json()).resolves.toEqual({ error: 'unauthorized' });
+  });
+
+  it('issues a CLI bearer token that skips CSRF', async () => {
+    const auth = passwordAuth();
+    const sessions = new SqliteSessionRepository(':memory:');
+    try {
+      const app = createApp({ budget: fakeBudget(), auth, sessions });
+      const login = await app.request('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: AUTH_PASSWORD, client: 'cli' }),
+      });
+      expect(login.status).toBe(200);
+      const loginBody = (await login.json()) as { token?: string; aud?: string };
+      expect(loginBody).toMatchObject({ aud: 'cli' });
+      expect(typeof loginBody.token).toBe('string');
+
+      const res = await app.request('/api/v1/rpc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${loginBody.token}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session.list' }),
+      });
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toMatchObject({ jsonrpc: '2.0', id: 2 });
+    } finally {
+      await sessions.close();
+    }
+  });
+
+  it('sets a web cookie and requires the CSRF header for writes', async () => {
+    const auth = passwordAuth();
+    const sessions = new SqliteSessionRepository(':memory:');
+    try {
+      const app = createApp({ budget: fakeBudget(), auth, sessions });
+      const login = await app.request('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: AUTH_PASSWORD, client: 'web' }),
+      });
+      expect(login.status).toBe(200);
+      const setCookie = login.headers.get('set-cookie') ?? '';
+      expect(setCookie).toContain('marvis_session=');
+      expect(setCookie).toContain('HttpOnly');
+      expect(setCookie).toContain('SameSite=Strict');
+      const cookie = setCookie.split(';')[0] ?? '';
+
+      const withoutCsrf = await app.request('/api/v1/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session.list' }),
+      });
+      expect(withoutCsrf.status).toBe(403);
+      await expect(withoutCsrf.json()).resolves.toEqual({ error: 'csrf_required' });
+
+      const withCsrf = await app.request('/api/v1/rpc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie,
+          'x-marvis-csrf': '1',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'session.list' }),
+      });
+      expect(withCsrf.status).toBe(200);
+      await expect(withCsrf.json()).resolves.toMatchObject({ jsonrpc: '2.0', id: 4 });
+    } finally {
+      await sessions.close();
+    }
+  });
+
+  it('rejects the wrong password and clears the cookie on logout', async () => {
+    const app = createApp({ budget: fakeBudget(), auth: passwordAuth() });
+    const rejected = await app.request('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'wrong' }),
+    });
+    expect(rejected.status).toBe(401);
+    await expect(rejected.json()).resolves.toEqual({ error: 'invalid_credentials' });
+
+    const logout = await app.request('/api/v1/auth/logout', { method: 'POST' });
+    expect(logout.status).toBe(200);
+    expect(logout.headers.get('set-cookie') ?? '').toContain('marvis_session=');
+  });
+
+  it('rate-limits repeated login attempts', async () => {
+    const auth: AuthService = {
+      mode: 'password',
+      cookieName: 'marvis_session',
+      cookieSecure: false,
+      tokenTtlSeconds: 60,
+      authenticate: () => null,
+      verifyPassword: () => true,
+      issueToken: () => ({ token: 'token', expiresAt: Math.floor(Date.now() / 1000) + 60 }),
+    };
+    const app = createApp({ budget: fakeBudget(), auth });
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const res = await app.request('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: 'x', client: 'cli' }),
+      });
+      statuses.push(res.status);
+    }
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 429]);
   });
 
   it('runs a chat through the injected harness', async () => {
@@ -318,6 +513,47 @@ describe('gateway app', () => {
 
     expect(res.status).toBe(200);
     expect(calls).toEqual(['prepare:sess-42', 'run:sess-42', 'record:sess-42', 'clear:sess-42']);
+  });
+
+  it('hands run events to the session indexer without failing the turn', async () => {
+    const event = {
+      type: 'turn/end',
+      time: 123,
+      data: { turn: 1 },
+    } as unknown as RunResult['events'][number];
+    const seen: Array<{ sessionId: string; events: readonly SessionEventLike[] }> = [];
+    const harness: ChatHarness = {
+      session(sessionId = 'sess-test') {
+        return {
+          id: sessionId,
+          run: async () => ({
+            sessionId,
+            finalResponse: 'ok',
+            finishReason: 'stop',
+            events: [event],
+            notifications: [],
+          }),
+        };
+      },
+      close: async () => {},
+    };
+
+    const app = createApp({
+      harness,
+      budget: fakeBudget(),
+      onTurnEvents: (sessionId, events) => {
+        seen.push({ sessionId, events });
+        throw new Error('index unavailable');
+      },
+    });
+    const res = await app.request('/api/v1/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'hi', sessionId: 'sess-index' }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(seen).toEqual([{ sessionId: 'sess-index', events: [event] }]);
   });
 
   it('returns budget_exceeded when the plugin cancelled the turn', async () => {
@@ -844,5 +1080,66 @@ describe('gateway app', () => {
     );
 
     expect(res.status).toBe(400);
+  });
+});
+
+describe('events endpoint', () => {
+  it('rejects a missing or unsafe session_id', async () => {
+    const app = createApp({ harness: fakeHarness(), budget: fakeBudget() });
+    for (const url of ['/api/v1/events', '/api/v1/events?session_id=../bad']) {
+      const res = await app.request(url);
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it('replays frames after Last-Event-ID', async () => {
+    const events = new SessionEventBus();
+    const first = events.publish('sess-test', 'tick', { n: 1 });
+    const target = events.publish('sess-test', 'turn.start', { turn_id: 'turn-1' });
+
+    const app = createApp({ harness: fakeHarness(), budget: fakeBudget(), events });
+    const res = await app.request('/api/v1/events?session_id=sess-test', {
+      headers: { 'last-event-id': first.id },
+    });
+
+    expect(res.status).toBe(200);
+    const reader = res.body?.getReader();
+    expect(reader).toBeDefined();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (!text.includes('event: turn.start')) {
+      const chunk = await reader?.read();
+      if (chunk === undefined || chunk.done) break;
+      text += decoder.decode(chunk.value);
+    }
+    await reader?.cancel();
+
+    expect(text).toContain('event: ready');
+    expect(text).toContain('"mode":"replay"');
+    expect(text).toContain('event: turn.start');
+    expect(text).toContain(target.id);
+  });
+
+  it('asks for a resync when the id is outside the ring', async () => {
+    const events = new SessionEventBus();
+    events.publish('sess-test', 'tick', { n: 1 });
+
+    const app = createApp({ harness: fakeHarness(), budget: fakeBudget(), events });
+    const res = await app.request('/api/v1/events?session_id=sess-test', {
+      headers: { 'last-event-id': 'g:sess-test:stale-epoch:999' },
+    });
+
+    const reader = res.body?.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (!text.includes('event: resync')) {
+      const chunk = await reader?.read();
+      if (chunk === undefined || chunk.done) break;
+      text += decoder.decode(chunk.value);
+    }
+    await reader?.cancel();
+
+    expect(text).toContain('"mode":"resync"');
+    expect(text).toContain('"reason":"history_gap"');
   });
 });

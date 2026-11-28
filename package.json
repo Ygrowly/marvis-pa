@@ -10,6 +10,7 @@
   "scripts": {
     "gateway": "pnpm --filter @marvis/gateway dev",
     "cli": "pnpm --filter @marvis/cli dev",
+    "auth:hash": "pnpm --filter @marvis/gateway auth:hash",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "lint": "biome check .",

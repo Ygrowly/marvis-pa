@@ -3,6 +3,7 @@ import path from 'node:path';
 import { type BudgetLimits, DEFAULT_LIMITS, HARD_CAPS } from './policy.js';
 
 export const DIRECTIVE_VERSION = 1;
+export const CANCEL_VERSION = 1;
 
 /**
  * One turn's budget handoff, written by the gateway before `run()` and read by
@@ -12,6 +13,8 @@ export const DIRECTIVE_VERSION = 1;
 export interface BudgetDirective {
   readonly version: typeof DIRECTIVE_VERSION;
   readonly sessionId: string;
+  /** Gateway turn id; absent on M0 compatibility routes. */
+  readonly turnId?: string;
   readonly issuedAt: number;
   readonly expiresAt: number;
   readonly maxSteps: number;
@@ -19,6 +22,15 @@ export interface BudgetDirective {
   readonly dailyUsedTokens: number;
   readonly dailyLimitTokens: number;
   readonly dailyResetAt: number;
+}
+
+/** One user-cancel request; `turnId` keeps a stale file from stopping a later turn. */
+export interface CancelDirective {
+  readonly version: typeof CANCEL_VERSION;
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
 }
 
 /**
@@ -42,6 +54,7 @@ export function parseBudgetDirective(
   }
 
   const {
+    turnId,
     issuedAt,
     expiresAt,
     maxSteps,
@@ -50,6 +63,10 @@ export function parseBudgetDirective(
     dailyLimitTokens,
     dailyResetAt,
   } = value;
+
+  if (turnId !== undefined && (typeof turnId !== 'string' || !isSafeName(turnId))) {
+    return null;
+  }
 
   if (
     !isNonNegativeInteger(issuedAt) ||
@@ -81,6 +98,7 @@ export function parseBudgetDirective(
   return {
     version: DIRECTIVE_VERSION,
     sessionId,
+    ...(turnId === undefined ? {} : { turnId }),
     issuedAt,
     expiresAt,
     maxSteps,
@@ -92,25 +110,55 @@ export function parseBudgetDirective(
 }
 
 /**
+ * Validate a user-cancel file. A missing, expired, malformed, or foreign
+ * directive returns null; the caller must never cancel on an unverified file.
+ */
+export function parseCancelDirective(
+  value: unknown,
+  sessionId: string,
+  now: number,
+): CancelDirective | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  if (value.version !== CANCEL_VERSION || value.sessionId !== sessionId) {
+    return null;
+  }
+  const { turnId, issuedAt, expiresAt } = value;
+  if (typeof turnId !== 'string' || !isSafeName(turnId)) {
+    return null;
+  }
+  if (
+    !isNonNegativeInteger(issuedAt) ||
+    !isNonNegativeInteger(expiresAt) ||
+    now >= expiresAt ||
+    expiresAt <= issuedAt
+  ) {
+    return null;
+  }
+  return { version: CANCEL_VERSION, sessionId, turnId, issuedAt, expiresAt };
+}
+
+/**
  * Read the raw directive JSON for one session, or undefined when the file is
  * absent, unreadable, or the session id is not a safe file name.
  */
 export function readBudgetDirective(directivesDir: string | undefined, sessionId: string): unknown {
-  if (directivesDir === undefined || directivesDir.length === 0) {
-    return undefined;
-  }
-  if (
-    sessionId.length === 0 ||
-    sessionId === '.' ||
-    sessionId === '..' ||
-    sessionId.includes('/') ||
-    sessionId.includes('\\')
-  ) {
+  return readDirectiveFile(directivesDir, sessionId);
+}
+
+/** Read the raw cancel JSON for one session, or undefined when absent / unreadable. */
+export function readCancelDirective(cancelDir: string | undefined, sessionId: string): unknown {
+  return readDirectiveFile(cancelDir, sessionId);
+}
+
+function readDirectiveFile(dir: string | undefined, sessionId: string): unknown {
+  if (dir === undefined || dir.length === 0 || !isSafeName(sessionId)) {
     return undefined;
   }
 
   try {
-    const file = path.join(directivesDir, `${sessionId}.json`);
+    const file = path.join(dir, `${sessionId}.json`);
     return JSON.parse(readFileSync(file, 'utf8')) as unknown;
   } catch {
     return undefined;
@@ -138,6 +186,16 @@ export function limitsFromDirective(directive: BudgetDirective | null): BudgetLi
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isSafeName(value: string): boolean {
+  return (
+    /^[A-Za-z0-9._:-]{1,200}$/.test(value) &&
+    value !== '.' &&
+    value !== '..' &&
+    !value.includes('/') &&
+    !value.includes('\\')
+  );
 }
 
 function isNonNegativeInteger(value: unknown): value is number {

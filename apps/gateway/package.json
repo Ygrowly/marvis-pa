@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
+    "auth:hash": "tsx src/hash-password.ts",
     "test": "vitest run"
   },
   "dependencies": {
