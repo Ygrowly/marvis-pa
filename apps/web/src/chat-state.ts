@@ -1,4 +1,7 @@
+import { maxSeq, type TurnStatus } from '@marvis/shared';
 import type { HistoryResult } from './api';
+
+export type { TurnStatus } from '@marvis/shared';
 
 export interface DisplayMessage {
   readonly id: string;
@@ -8,7 +11,6 @@ export interface DisplayMessage {
 }
 
 export type TurnPhase = 'idle' | 'running' | 'cancelling';
-export type TurnStatus = 'ok' | 'cancelled' | 'budget' | 'error';
 
 export interface ChatView {
   readonly messages: readonly DisplayMessage[];
@@ -172,14 +174,4 @@ export function withNotice(view: ChatView, notice: string | null): ChatView {
 
 export function withError(view: ChatView, error: string | null): ChatView {
   return { ...view, error };
-}
-
-function maxSeq(a: number | null, b: number | null): number | null {
-  if (a === null) {
-    return b;
-  }
-  if (b === null) {
-    return a;
-  }
-  return Math.max(a, b);
 }

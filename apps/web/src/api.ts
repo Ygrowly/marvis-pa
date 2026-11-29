@@ -1,41 +1,21 @@
-export interface AuthInfo {
-  readonly mode: 'local' | 'password';
-  readonly aud: string;
-  readonly via: string;
-}
+import {
+  type AuthInfo,
+  type CancelResult,
+  type ChatSendResult,
+  gatewayHttpErrorMessage,
+  type HistoryResult,
+  isRecord,
+  parseRpcEnvelope,
+  type SessionSummary,
+} from '@marvis/shared';
 
-export interface SessionSummary {
-  readonly id: string;
-  readonly title: string | null;
-  readonly status: string;
-  readonly last_event_at: string | null;
-  readonly created_at?: string;
-  readonly updated_at?: string;
-}
-
-export interface HistoryMessage {
-  readonly role: 'user' | 'assistant';
-  readonly text: string;
-  readonly seq?: number;
-  readonly time?: number;
-}
-
-export interface HistoryResult {
-  readonly session_id: string;
-  readonly messages: readonly HistoryMessage[];
-  readonly last_seq: number | null;
-}
-
-export interface ChatSendResult {
-  readonly turn_id: string;
-  readonly session_id: string;
-  readonly replayed?: boolean;
-}
-
-export interface CancelResult {
-  readonly cancelled: boolean;
-  readonly reason?: string;
-}
+export type {
+  AuthInfo,
+  CancelResult,
+  ChatSendResult,
+  HistoryResult,
+  SessionSummary,
+} from '@marvis/shared';
 
 export class ApiError extends Error {
   constructor(
@@ -83,11 +63,11 @@ export async function getAuth(): Promise<AuthInfo | null> {
     throw await httpError(res);
   }
   const payload: unknown = await res.json().catch(() => null);
-  if (!isRecord(payload) || typeof payload.mode !== 'string') {
+  if (!isRecord(payload) || (payload.mode !== 'local' && payload.mode !== 'password')) {
     throw new ApiError('invalid auth response');
   }
   return {
-    mode: payload.mode === 'password' ? 'password' : 'local',
+    mode: payload.mode,
     aud: typeof payload.aud === 'string' ? payload.aud : 'unknown',
     via: typeof payload.via === 'string' ? payload.via : 'unknown',
   };
@@ -146,20 +126,14 @@ export async function rpc<T = unknown>(method: string, params?: unknown): Promis
   }
 
   const payload: unknown = await res.json().catch(() => null);
-  if (!isRecord(payload) || payload.jsonrpc !== '2.0') {
+  const envelope = parseRpcEnvelope(payload);
+  if (envelope === null) {
     throw new ApiError('invalid JSON-RPC response');
   }
-  if (isRecord(payload.error) && typeof payload.error.code === 'number') {
-    throw new RpcError(
-      payload.error.code,
-      typeof payload.error.message === 'string' ? payload.error.message : 'RPC error',
-      payload.error.data,
-    );
+  if (!envelope.ok) {
+    throw new RpcError(envelope.error.code, envelope.error.message, envelope.error.data);
   }
-  if (!('result' in payload)) {
-    throw new ApiError('JSON-RPC response has no result');
-  }
-  return payload.result as T;
+  return envelope.result as T;
 }
 
 export async function listSessions(): Promise<SessionSummary[]> {
@@ -206,25 +180,6 @@ export function isUnauthorized(error: unknown): boolean {
 
 async function httpError(res: Response): Promise<ApiError> {
   const text = await res.text().catch(() => '');
-  let detail = text;
-  try {
-    const payload: unknown = JSON.parse(text);
-    if (isRecord(payload) && typeof payload.error === 'string') {
-      detail = payload.error;
-    }
-  } catch {
-    // Keep the raw body.
-  }
-
-  const retryAfter = res.headers.get('retry-after');
-  const suffix = retryAfter === null ? '' : ` (retry after ${retryAfter}s)`;
-  const message =
-    detail.length > 0
-      ? `gateway ${res.status}: ${detail}${suffix}`
-      : `gateway ${res.status}${suffix}`;
+  const message = gatewayHttpErrorMessage(res.status, text, res.headers.get('retry-after'));
   return res.status === 401 ? new UnauthorizedError(message) : new ApiError(message, res.status);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

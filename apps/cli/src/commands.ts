@@ -1,10 +1,5 @@
-import {
-  type AuthMe,
-  GatewayClient,
-  type GatewayClientOptions,
-  RpcError,
-  UnauthorizedError,
-} from './client.js';
+import type { AuthInfo, CancelResult, HistoryResult, SessionSummary } from '@marvis/shared';
+import { GatewayClient, type GatewayClientOptions, RpcError, UnauthorizedError } from './client.js';
 import { type EffectiveConfig, loadConfig, saveConfig } from './config.js';
 
 export interface CommandIo {
@@ -12,31 +7,8 @@ export interface CommandIo {
   err(text: string): void;
 }
 
-interface SessionSummary {
-  readonly id: string;
-  readonly title: string | null;
-  readonly status: string;
-  readonly last_event_at: string | null;
-}
-
 interface SessionsResult {
   readonly sessions: readonly SessionSummary[];
-}
-
-interface HistoryMessage {
-  readonly role: 'user' | 'assistant';
-  readonly text: string;
-}
-
-interface HistoryResult {
-  readonly session_id: string;
-  readonly messages: readonly HistoryMessage[];
-  readonly last_seq: number | null;
-}
-
-interface CancelResult {
-  readonly cancelled: boolean;
-  readonly reason?: string;
 }
 
 export interface LoginOptions {
@@ -59,7 +31,7 @@ export async function runLogin(options: LoginOptions, io: CommandIo): Promise<nu
     ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
   });
 
-  let me: AuthMe | null = null;
+  let me: AuthInfo | null = null;
   try {
     me = await client.authMe();
   } catch (error) {

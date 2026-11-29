@@ -10,6 +10,9 @@
     "dev": "tsx src/bin.ts",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@marvis/shared": "workspace:*"
+  },
   "devDependencies": {
     "tsx": "^4.23.15"
   }

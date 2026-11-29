@@ -78,6 +78,7 @@
 | `gateway/api` | Hono BFF：会话索引、SSE、单用户鉴权、静态 Web；CLI/Web 的唯一入口 | **Hono**（轻、TS 原生、SSE 支持好）；本地优先 127.0.0.1，远程 Caddy TLS；SSE 优先于 WebSocket | 奶龙 AgentHub（SSE 参考）、Hono 官方文档 | M0 骨架 / M1 完整 |
 | `cli` | 命令行入口：对话、quick capture、today/evening；流式渲染 | 壳要薄：全部逻辑走 gateway；本地/远程同一 API；不内嵌业务逻辑 | Aider（终端交互体验）、pi-tui | M0/M1 |
 | `apps/web` | Web SPA：聊天 / 今日计划 / 周检 / 面板；由 gateway 托管静态文件 | React + Vite + TS；PWA 后补；不做第二套服务 | React / Vite | M1 |
+| `packages/shared` | 客户端共享协议：JSON-RPC 类型与错误码、dsh seq / SSE 解析辅助 | 只放纯类型与纯函数；gateway / CLI / Web 共用，运行时零依赖 | — | M1 |
 | `channel/im` | **IM / 移动端入口（飞书、微信、自有 App）**，v1 不做 | 通道 adapter 抽象保留；v1 只做 CLI/Web 拉取式投递 | Inno Agent（未来参照） | v1.x |
 | `plugin/memory-inject` | 注入：按场景召回 active、排序、分场景 token 预算 | 去重 + 时间衰减 + 重要性；硬上限（P2）；挂 `agent.inject()` | Joye（去重+时间衰减注入）、dsh 上下文注入机制 | M2 |
 | `plugin/profile-serve` | **画像与上下文开放接口**：本地 stdio MCP 先行，HTTP 只读后补；任何 Agent 经授权调用 | scope token（本地也验）；先 4 个只读 tool；`sensitive` 一律不返回（D12） | Persom（Personal Database 供别的 Agent 调用）、Goose（MCP 落地参考） | v1.x |

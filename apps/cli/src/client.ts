@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { type AuthInfo, gatewayHttpErrorMessage, isRecord, parseRpcEnvelope } from '@marvis/shared';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -37,12 +38,6 @@ export interface LoginResult {
   readonly mode: 'local' | 'password';
   readonly token?: string;
   readonly expiresAt?: string;
-}
-
-export interface AuthMe {
-  readonly mode: string;
-  readonly aud: string;
-  readonly via: string;
 }
 
 export interface SseFrame {
@@ -105,23 +100,17 @@ export class GatewayClient {
     }
 
     const payload: unknown = await res.json().catch(() => null);
-    if (!isRecord(payload) || payload.jsonrpc !== '2.0') {
+    const envelope = parseRpcEnvelope(payload);
+    if (envelope === null) {
       throw new GatewayError('invalid JSON-RPC response');
     }
-    if (isRecord(payload.error) && typeof payload.error.code === 'number') {
-      throw new RpcError(
-        payload.error.code,
-        typeof payload.error.message === 'string' ? payload.error.message : 'RPC error',
-        payload.error.data,
-      );
+    if (!envelope.ok) {
+      throw new RpcError(envelope.error.code, envelope.error.message, envelope.error.data);
     }
-    if (!('result' in payload)) {
-      throw new GatewayError('JSON-RPC response has no result');
-    }
-    return payload.result as T;
+    return envelope.result as T;
   }
 
-  async authMe(): Promise<AuthMe> {
+  async authMe(): Promise<AuthInfo> {
     const res = await this.request('/api/v1/auth/me', {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
@@ -130,7 +119,7 @@ export class GatewayClient {
       throw await httpError(res);
     }
     const payload: unknown = await res.json().catch(() => null);
-    if (!isRecord(payload) || typeof payload.mode !== 'string') {
+    if (!isRecord(payload) || (payload.mode !== 'local' && payload.mode !== 'password')) {
       throw new GatewayError('invalid auth response');
     }
     return {
@@ -367,27 +356,8 @@ function parseBlock(block: string): SseFrame | null {
 
 async function httpError(res: Response): Promise<GatewayError> {
   const text = await res.text().catch(() => '');
-  let detail = text;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (isRecord(parsed) && typeof parsed.error === 'string') {
-      detail = parsed.error;
-    }
-  } catch {
-    // Keep the raw body.
-  }
-
-  const retryAfter = res.headers.get('retry-after');
-  const suffix = retryAfter === null ? '' : ` (retry after ${retryAfter}s)`;
-  const message =
-    detail.length > 0
-      ? `gateway ${res.status}: ${detail}${suffix}`
-      : `gateway ${res.status}${suffix}`;
+  const message = gatewayHttpErrorMessage(res.status, text, res.headers.get('retry-after'));
   return res.status === 401
     ? new UnauthorizedError(message)
     : new GatewayError(message, res.status);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

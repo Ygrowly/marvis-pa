@@ -1,3 +1,4 @@
+import { isRecord, RPC_ERROR_CODES } from '@marvis/shared';
 import { BudgetExtraError, type ExtraBudget } from './budget.js';
 import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
 import {
@@ -41,17 +42,7 @@ export interface JsonRpcFailure {
 
 export type JsonRpcResponse = JsonRpcSuccess | JsonRpcFailure;
 
-export const RPC_ERROR_CODES = {
-  parse: -32700,
-  invalidRequest: -32600,
-  methodNotFound: -32601,
-  invalidParams: -32602,
-  internal: -32603,
-  sessionUnavailable: 4000,
-  sessionNotFound: 4004,
-  sessionBusy: 4090,
-  clientMsgInUse: 4091,
-} as const;
+export { RPC_ERROR_CODES };
 
 export type SessionHistoryReader = (
   sessionId: string,
@@ -63,13 +54,6 @@ export interface RpcDependencies {
   readonly chat?: ChatService;
   readonly history?: SessionHistoryReader;
 }
-
-type RpcBody = {
-  readonly jsonrpc?: unknown;
-  readonly id?: unknown;
-  readonly method?: unknown;
-  readonly params?: unknown;
-};
 
 /**
  * JSON-RPC 2.0 over one HTTP endpoint. Application errors use 4xxx; protocol
@@ -450,10 +434,6 @@ function failure(id: JsonRpcId, code: number, message: string, data?: unknown): 
       ...(data === undefined ? {} : { data }),
     },
   };
-}
-
-function isRecord(value: unknown): value is RpcBody & Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function errorMessage(error: unknown): string {

@@ -1,3 +1,4 @@
+import { dshSequence } from '@marvis/shared';
 import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -232,7 +233,7 @@ export function App() {
         if (turnId === null) {
           return;
         }
-        const seq = dshSequence(event, sessionId);
+        const seq = dshSequence(event.lastEventId, sessionId);
         setView((current) => {
           if (seq !== null && current.historySeq !== null && seq <= current.historySeq) {
             return current;
@@ -248,7 +249,7 @@ export function App() {
           return;
         }
         const turnId = readString(data, 'turn_id');
-        const seq = dshSequence(event, sessionId);
+        const seq = dshSequence(event.lastEventId, sessionId);
         setView((current) => {
           const started =
             turnId !== null && current.activeTurnId === null
@@ -826,19 +827,6 @@ function readTurnStatus(data: Record<string, unknown> | null): TurnStatus | null
   return value === 'ok' || value === 'cancelled' || value === 'budget' || value === 'error'
     ? value
     : null;
-}
-
-function dshSequence(event: MessageEvent, sessionId: string): number | null {
-  const id = event.lastEventId;
-  if (typeof id !== 'string') {
-    return null;
-  }
-  const prefix = `d:${sessionId}:`;
-  if (!id.startsWith(prefix)) {
-    return null;
-  }
-  const seq = Number(id.slice(prefix.length));
-  return Number.isSafeInteger(seq) ? seq : null;
 }
 
 function isInsecureRemote(): boolean {

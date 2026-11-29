@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import {
+  type ChatSendResult,
+  dshSequence,
+  type HistoryResult,
+  maxSeq,
+  readBoolean,
+  readNumber,
+  readString,
+  rpcErrorKind,
+} from '@marvis/shared';
+import {
   type EventStream,
   type EventStreamOptions,
   GatewayError,
@@ -35,24 +45,6 @@ export interface ChatIo {
 export interface ChatClient {
   rpc<T = unknown>(method: string, params?: unknown, signal?: AbortSignal): Promise<T>;
   openEvents(sessionId: string, options?: EventStreamOptions): Promise<EventStream>;
-}
-
-interface ChatSendResult {
-  readonly turn_id: string;
-  readonly session_id: string;
-  readonly replayed?: boolean;
-}
-
-interface HistoryMessage {
-  readonly role: 'user' | 'assistant';
-  readonly text: string;
-  readonly seq?: number;
-}
-
-interface HistoryResult {
-  readonly session_id: string;
-  readonly messages: readonly HistoryMessage[];
-  readonly last_seq: number | null;
 }
 
 interface Connection {
@@ -174,7 +166,7 @@ export async function runChat(
       processedFrames.add(frame.id);
       lastEventId = frame.id;
     }
-    const seq = dshSequence(frame, sessionId);
+    const seq = dshSequence(frame.id, sessionId);
     if (seq !== null) {
       lastDshSeq = lastDshSeq === null ? seq : Math.max(lastDshSeq, seq);
     }
@@ -444,17 +436,17 @@ function reportSendError(error: unknown, io: ChatIo): void {
     return;
   }
   if (error instanceof RpcError) {
-    switch (error.code) {
-      case 4090:
+    switch (rpcErrorKind(error.code)) {
+      case 'session_busy':
         io.err('session busy: another turn is running in this session');
         return;
-      case 4004:
+      case 'session_not_found':
         io.err('session not found: omit --session to start a new session');
         return;
-      case 4091:
+      case 'client_msg_id_in_use':
         io.err('client_msg_id is already used by another session');
         return;
-      case -32602:
+      case 'invalid_params':
         io.err(`invalid request: ${error.message}`);
         return;
       default:
@@ -494,52 +486,6 @@ function readErrorMessage(data: unknown): string {
 function belongsToTurn(data: unknown, turnId: string | undefined): boolean {
   const value = readString(data, 'turn_id');
   return value === undefined || turnId === undefined || value === turnId;
-}
-
-function maxSeq(a: number | null, b: number | null): number | null {
-  if (a === null) {
-    return b;
-  }
-  if (b === null) {
-    return a;
-  }
-  return Math.max(a, b);
-}
-
-function dshSequence(frame: SseFrame, sessionId: string): number | null {
-  if (frame.id === undefined) {
-    return null;
-  }
-  const prefix = `d:${sessionId}:`;
-  if (!frame.id.startsWith(prefix)) {
-    return null;
-  }
-  const seq = Number(frame.id.slice(prefix.length));
-  return Number.isSafeInteger(seq) ? seq : null;
-}
-
-function readString(value: unknown, key: string): string | undefined {
-  if (typeof value !== 'object' || value === null) {
-    return undefined;
-  }
-  const raw = (value as Record<string, unknown>)[key];
-  return typeof raw === 'string' ? raw : undefined;
-}
-
-function readNumber(value: unknown, key: string): number | undefined {
-  if (typeof value !== 'object' || value === null) {
-    return undefined;
-  }
-  const raw = (value as Record<string, unknown>)[key];
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
-}
-
-function readBoolean(value: unknown, key: string): boolean | undefined {
-  if (typeof value !== 'object' || value === null) {
-    return undefined;
-  }
-  const raw = (value as Record<string, unknown>)[key];
-  return typeof raw === 'boolean' ? raw : undefined;
 }
 
 function isAbortError(error: unknown): boolean {
