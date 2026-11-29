@@ -1,7 +1,7 @@
 # gateway / cli / web / infra（入口与部署）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.17（2026-11-29，M1-3 Web 拆分：SSE / 会话状态 / 组件分层；共享协议进 `packages/shared`）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.18（2026-11-30，M1-3 Web 测试：jsdom + Testing Library 覆盖登录 / 会话 / 发送 / 取消 / resync）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -301,6 +301,7 @@ usage_daily (
 - React + Vite + TS SPA；`apps/web`；构建产物 `apps/web/dist` 由 gateway 托管。开发时 Vite 5173 把 `/api` proxy 到 gateway 8787。
 - 已实现（M1-3）：密码 / 本地模式登录（同源 HttpOnly Cookie）、会话列表、历史加载、新会话 / 续聊、SSE 渲染、取消、断线重连与 `resync` 补历史。
 - 状态：纯 React state + fetch / `EventSource`（`api.ts` 管传输、`chat-state.ts` 管纯状态）；暂不引 React Query / Redux。共享类型与 JSON-RPC 解析在 `packages/shared`；SSE 生命周期在 `hooks/useSessionEvents.ts`，会话 / 发送 / 取消状态在 `hooks/useChatSession.ts`，`App.tsx` 只组合 auth 与布局。
+- 测试：`jsdom` + Testing Library（dev-only）覆盖登录 / 密码模式退出 / 会话切换 / 发送 / 取消 / hash 恢复 / `resync`；`App.test.tsx` 用 fake `EventSource` 推 SSE 帧，不依赖真实浏览器。真实浏览器交互仍 **NOT RUN**。
 - 去重：历史用 `session.history` 的 `last_seq`，实时帧用 dsh seq（`d:<session>:<seq>`）；`resync` 重拉历史时按 seq 合并 fetch 期间到达的实时消息，并保留尚未入库的本地消息，不只按文本去重。
 - 会话恢复：选中会话写入 `#session=<id>`，刷新 / 重新登录后自动打开；新建对话清空 hash。取消失败回到运行态并提示，`finished` / `4004` 清运行态。
 - 登录：`POST /api/v1/auth/login` 带 `client="web"` 换 Cookie；Cookie 写操作带 `x-marvis-csrf: 1`；local 模式跳过登录。密码模式走 HTTP 调试需 `AUTH_COOKIE_SECURE=false`；非 loopback 的 HTTP 登录页会显示明文传输警告，远程必须 HTTPS。
@@ -409,6 +410,7 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-11-30：v0.18，Web 组件 / 集成测试：新增 `jsdom` + `@testing-library/react` + `@testing-library/user-event`（root devDependencies，运行时零影响）；覆盖 LoginScreen / Sidebar / Composer 交互与 `App` 的登录、会话恢复、发送、取消、SSE `resync`；fake `EventSource` 推帧。`vitest.config.ts` 纳入 `*.test.tsx` 并加载 `test-setup.ts`（补 jsdom 缺失的 `scrollIntoView`）。验证：typecheck、lint、308 tests、`vite build`。
 - 2026-11-29：v0.17，Web 分层：`App.tsx` 从 875 行降到 122 行；新增 `useSessionEvents`（EventSource / ready / resync / 事件映射）、`useChatSession`（会话 / 发送 / 取消 / 恢复）、`components/*`（Sidebar / ChatPanel / MessageList / Composer / LoginScreen）与 `events.ts` / `format.ts`；协议类型与解析统一走 `packages/shared`。验证：typecheck、lint、287 tests、`vite build`。
 - 2026-11-29：v0.16，删除 M0 兼容路由 `POST /api/v1/chat`、`/api/v1/chat/stream`；CLI / Web 统一走 `chat.send` + `/api/v1/events`。原先只经旧路由覆盖的 indexer / 预算预警 / budget 终帧测试迁移到 `TurnRunner` 与 `harness` 单测。
 
