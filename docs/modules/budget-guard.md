@@ -1,7 +1,7 @@
 # budget-guard · 预算守卫
 
 > M0 第一个自研 dsh 插件。边界、口径、状态机、配置与验收。
-> 状态：v0.15（2026-11-29，明确 `turn_id` 适用范围：`/api/v1/events`；legacy `/chat/stream` 保持旧形状）。
+> 状态：v0.16（2026-11-29，M0 legacy 路由已删除；预算帧只走 `/api/v1/events`）。
 
 ## 1. 边界
 
@@ -183,10 +183,9 @@ budget-guard: turn/start 时起 250ms 轮询
 
 - `budget.warning`：`{ turn_id, budget, used, limit, ratio, resetsAt? }`；不停止，同一 turn 同一预算最多一次，每日 token 每天最多一次。
 - `budget.exceeded`：`{ turn_id, budget, used, limit, resetsAt?, hint, detail? }`；SSE 展示用；同一轮同时以错误码 `budget_exceeded` 返回。
-- M0 legacy `/api/v1/chat/stream` 的预算帧不带 `turn_id`（旧路由，迁移完成后删除）；新客户端只走 `/api/v1/events`。
 - 同一 turn 既有 `budget:*` 停止又有 attempt 失败时，先判预算：返回 429 `budget_exceeded`，失败原因放 `detail`，不报 502 `harness_error`。预算停止是本地策略结论，不能因为停止动作伴随的 provider 错误而改变。
 - `used` / `limit` 对时间用毫秒，对步数 / token 用个数；`resetsAt` 只在每日 token 上出现。
-- 实现（2026-11-27）：每日 token 预警在 `prepare` 后立即发（SSE 首条 `budget.warning`；非流式成功响应带 `warning` 字段）；step / time 预警在 turn 内由 gateway 观察 `step/start` 与 80% 墙钟定时器发出；都不停止。预警去重状态只在 gateway 内存，重启后可能重复一次。
+- 实现（2026-11-27）：每日 token 预警在 `prepare` 后立即发（SSE 首条 `budget.warning`）；step / time 预警在 turn 内由 gateway 观察 `step/start` 与 80% 墙钟定时器发出；都不停止。预警去重状态只在 gateway 内存，重启后可能重复一次。
 - `used` 口径：steps 取本轮 `step/start` 事件数；time 取本轮 `turn/start` → `turn/end` 的毫秒差；tokens 取 directive 的 `dailyUsedTokens` 快照 + 本轮 `record` 记账值（可能超过 `limit`，属有界超支）。
 
 ### 每日账本与 directive（gateway）
@@ -367,7 +366,7 @@ pending key ──┘
 
 - `dsh loader` 能从 profile 解析构建后的 `@marvis/budget-guard`（`dist/plugin.js`）；`--dump-config` 显示 insert，插件 `apply` 正常挂载。
 - directive 读取 → `agent/pre-step` 的 token 预检命中（`dailyUsedTokens = dailyLimitTokens = 300000`）→ `agent.cancel({kind:'hook', reason:'budget:tokens'})` + `{kind:'reject'}`；SDK 结果 `finishReason = 'aborted'`，`turn/end.reason = {kind:'aborted', reason:{kind:'hook', reason:'budget:tokens'}}`；事件只有 `turn/start`、`turn/end`，没有 `step/start` 和 provider 请求。
-- gateway 日账本 → directive → 插件端到端：伪造当日 300k usage 日志后请求 `/api/v1/chat`，返回 429 `budget_exceeded` / `tokens`；该 session 日志只有 `turn/start` / `turn/end`，没有 `step/start` 或 provider 请求。
+- gateway 日账本 → directive → 插件端到端：伪造当日 300k usage 日志后请求 M0 兼容路由 `/api/v1/chat`（M1 已删除；现由 `TurnRunner` 单测覆盖等价路径），返回 429 `budget_exceeded` / `tokens`；该 session 日志只有 `turn/start` / `turn/end`，没有 `step/start` 或 provider 请求。
 - 80% 每日 token 预警端到端：当日 240k / 300k → SSE `budget.warning`（`used 240000 / limit 300000 / ratio 0.8`）；同日第二次请求不再发（进程内去重）。
 - 额外预算端到端：当日 350k 时带 `extraBudget.tokens=100000` → 生效上限 400k，发 87.5% 预警且不停止（继续到 provider）；不带额外预算 → SSE `budget.exceeded`（`used 350000 / limit 300000`）。
 - CLI 退出码：预算停止 → exit 3（stderr 打印 hint）；带 `--extra-tokens` 放行、provider 失败 → exit 1。
@@ -392,6 +391,8 @@ pending key ──┘
 - 时间预算 100% 停止（10 分钟）未单独演练；步数 / token 已覆盖。
 
 ## 8. 变更记录
+
+- 2026-11-29：v0.16，删除 M0 legacy `/api/v1/chat` / `/chat/stream` 后，预算帧与 `turn_id` 只存在 `/api/v1/events` 一条路径；清理「非流式响应带 warning」的旧描述。
 
 - 2026-11-29：v0.15，明确 `budget.warning` / `budget.exceeded` 的 `turn_id` 只承诺用于 `/api/v1/events`；M0 legacy `/api/v1/chat/stream` 预算帧保持旧形状，迁移完成后删除。
 - 2026-11-29：v0.14，SSE `budget.warning` / `budget.exceeded` 补 `turn_id`；CLI 迁移到 `chat.send` + `/api/v1/events` 后按它过滤 ring 重放的旧轮事件。

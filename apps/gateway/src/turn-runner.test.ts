@@ -23,7 +23,9 @@ import {
   SessionNotFoundError,
   TurnNotFoundError,
   TurnRunner,
+  type TurnRunnerOptions,
 } from './turn-runner.js';
+import type { BudgetWarning } from './warnings.js';
 
 const SESSION_ID = 'session-1';
 
@@ -65,6 +67,7 @@ function makeDirective(sessionId: string, turnId: string): BudgetPrepareResult {
 
 class FakeBudget implements ChatBudget {
   prepareError: Error | null = null;
+  warning: BudgetWarning | null = null;
   readonly prepared: { sessionId: string; turnId?: string; extra?: ExtraBudget }[] = [];
   readonly cleared: string[] = [];
 
@@ -73,7 +76,7 @@ class FakeBudget implements ChatBudget {
     if (this.prepareError !== null) {
       throw this.prepareError;
     }
-    return makeDirective(sessionId, turnId ?? 'turn-missing');
+    return { ...makeDirective(sessionId, turnId ?? 'turn-missing'), warning: this.warning };
   }
 
   record(): number {
@@ -123,7 +126,10 @@ describe('TurnRunner', () => {
       input: string,
       options?: Parameters<ChatSession['run']>[1],
     ) => Promise<RunResult>,
-    extra: { sessionExists?: (sessionId: string) => Promise<boolean> } = {},
+    extra: {
+      sessionExists?: (sessionId: string) => Promise<boolean>;
+      onTurnEvents?: TurnRunnerOptions['onTurnEvents'];
+    } = {},
   ): TurnRunner {
     const harness: ChatHarness = {
       session(sessionId?: string) {
@@ -400,6 +406,106 @@ describe('TurnRunner', () => {
     const sent = await runner.send({ text: 'hi', sessionId: SESSION_ID });
     await turns.getByTurnId(sent.turnId)?.outcome;
     expect(runner.cancel(sent.turnId)).toEqual({ cancelled: false, reason: 'finished' });
+  });
+
+  it('forwards run events to the indexer without failing the turn', async () => {
+    const events: SessionEventLike[] = [
+      {
+        type: 'turn/end',
+        seq: 1,
+        time: Date.now(),
+        data: { turn: 1, reason: { kind: 'completed' } },
+      },
+    ];
+    const seen: Array<{ sessionId: string; events: readonly SessionEventLike[] }> = [];
+    const runner = runnerFor(async (sessionId) => makeResult(sessionId, events), {
+      onTurnEvents: (sessionId, batch) => {
+        seen.push({ sessionId, events: batch });
+        throw new Error('index unavailable');
+      },
+    });
+    subscribe(SESSION_ID);
+
+    const sent = await runner.send({ text: 'hi', sessionId: SESSION_ID });
+    await turns.getByTurnId(sent.turnId)?.outcome;
+
+    expect(seen).toEqual([{ sessionId: SESSION_ID, events }]);
+    expect(frames.at(-1)?.data).toMatchObject({ status: 'ok' });
+  });
+
+  it('publishes the daily token warning with the turn id', async () => {
+    budget.warning = { budget: 'tokens', used: 240_000, limit: 300_000, ratio: 0.8 };
+    const runner = runnerFor(async (sessionId) => makeResult(sessionId));
+    subscribe(SESSION_ID);
+
+    const sent = await runner.send({ text: 'hi', sessionId: SESSION_ID });
+    await turns.getByTurnId(sent.turnId)?.outcome;
+
+    const warnings = frames.filter((frame) => frame.event === 'budget.warning');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.data).toMatchObject({
+      budget: 'tokens',
+      used: 240_000,
+      limit: 300_000,
+      turn_id: sent.turnId,
+    });
+  });
+
+  it('publishes a step warning once when the turn crosses 80 percent', async () => {
+    const runner = runnerFor(async (sessionId, _input, options) => {
+      const events: SessionEventLike[] = [];
+      for (let step = 1; step <= 7; step += 1) {
+        const event = { type: 'step/start', seq: step, time: Date.now(), data: { turn: 1, step } };
+        events.push(event);
+        emit(options, sessionId, event);
+      }
+      return makeResult(sessionId, events);
+    });
+    subscribe(SESSION_ID);
+
+    const sent = await runner.send({ text: 'hi', sessionId: SESSION_ID });
+    await turns.getByTurnId(sent.turnId)?.outcome;
+
+    const warnings = frames.filter((frame) => frame.event === 'budget.warning');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.data).toMatchObject({
+      budget: 'steps',
+      used: 7,
+      limit: 8,
+      turn_id: sent.turnId,
+    });
+  });
+
+  it('publishes budget.exceeded and a budget terminal for a plugin stop', async () => {
+    const runner = runnerFor(async (sessionId) =>
+      makeResult(
+        sessionId,
+        [
+          {
+            type: 'turn/end',
+            seq: 1,
+            time: Date.now(),
+            data: {
+              turn: 1,
+              reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'budget:tokens' } },
+            },
+          },
+        ],
+        'aborted',
+      ),
+    );
+    subscribe(SESSION_ID);
+
+    const sent = await runner.send({ text: 'hi', sessionId: SESSION_ID });
+    await turns.getByTurnId(sent.turnId)?.outcome;
+
+    expect(frames.map((frame) => frame.event)).toEqual(['budget.exceeded', 'turn.end']);
+    expect(frames[0]?.data).toMatchObject({
+      error: 'budget_exceeded',
+      budget: 'tokens',
+      turn_id: sent.turnId,
+    });
+    expect(frames[1]?.data).toMatchObject({ status: 'budget', budget: 'tokens' });
   });
 
   it('reports an unwritable cancel directive instead of pretending success', async () => {

@@ -7,35 +7,19 @@ import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { type AuthService, type AuthVariables, createLocalAuthService } from './auth.js';
-import {
-  BudgetExtraError,
-  BudgetLedger,
-  type BudgetPrepareResult,
-  type ChatBudget,
-  type ExtraBudget,
-} from './budget.js';
+import { BudgetLedger, type ChatBudget } from './budget.js';
 import { resolveCancelDir } from './cancel.js';
 import { SessionEventBus } from './event-bus.js';
 import { type ChatHarness, createHarness, resolveDshHome } from './harness.js';
-import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
+import { isSafeSessionId } from './ids.js';
 import { FixedWindowRateLimiter } from './rate-limit.js';
 import { handleRpc, type SessionHistoryReader } from './rpc.js';
 import { RunGate } from './run-gate.js';
 import { readSessionHistory } from './session-history.js';
 import type { TurnEventIndexer } from './session-index.js';
 import type { SessionRepository } from './session-store.js';
-import { executeTurn, internalError } from './turn-executor.js';
-import type { TurnOutcome } from './turn-registry.js';
 import { TurnRegistry } from './turn-registry.js';
 import { type ChatService, TurnRunner } from './turn-runner.js';
-import { TurnWarnings } from './warnings.js';
-
-type ChatBody = {
-  text: string;
-  sessionId?: string;
-  extraBudget?: ExtraBudget;
-  clientMsgId?: string;
-};
 
 type AppOptions = {
   harness?: ChatHarness;
@@ -258,193 +242,6 @@ export function createApp(options: AppOptions = {}) {
     return c.json(await handleRpc(body, { sessions, chat, history }));
   });
 
-  app.post('/api/v1/chat', async (c) => {
-    const body = await readChatBody(c);
-    if (!body) {
-      return c.json({ error: 'invalid_request' }, 400);
-    }
-
-    const attached = attach(c, turns, body);
-    if (attached) {
-      return attached;
-    }
-
-    const busy = checkBusy(c, gate, body.sessionId);
-    if (busy) {
-      return busy;
-    }
-
-    const session = harness.session(body.sessionId);
-    const entered = gate.enter(session.id);
-    if (entered === null) {
-      return c.json({ error: 'session_busy' }, 409);
-    }
-    const turn = turns.start(session.id, body.clientMsgId);
-    const release = await entered;
-    let outcome: TurnOutcome | null = null;
-
-    try {
-      let prepared: BudgetPrepareResult;
-      try {
-        prepared = budget.prepare(session.id, body.extraBudget, turn.turnId);
-      } catch (error) {
-        const payload =
-          error instanceof BudgetExtraError
-            ? { error: 'budget_extra_exceeds_hard_cap', message: error.message }
-            : { error: 'budget_unavailable', message: errorMessage(error) };
-        outcome = {
-          sessionId: session.id,
-          status: error instanceof BudgetExtraError ? 400 : 500,
-          body: payload,
-        };
-        turn.settle(outcome);
-        return c.json(payload, outcome.status as 400 | 500);
-      }
-
-      const executed = await executeTurn(
-        session,
-        body.text,
-        prepared,
-        budget,
-        undefined,
-        onTurnEvents,
-      );
-      outcome =
-        executed.outcome.status === 200 && prepared.warning
-          ? {
-              ...executed.outcome,
-              body: { ...executed.outcome.body, warning: prepared.warning },
-            }
-          : executed.outcome;
-      turn.settle(outcome);
-      return c.json(outcome.body, outcome.status as 200 | 400 | 429 | 502);
-    } finally {
-      turn.settle(outcome ?? internalError(session.id));
-      budget.clear(session.id);
-      release();
-    }
-  });
-
-  app.post('/api/v1/chat/stream', async (c) => {
-    const body = await readChatBody(c);
-    if (!body) {
-      return c.json({ error: 'invalid_request' }, 400);
-    }
-
-    const attached = attachStream(c, turns, body);
-    if (attached) {
-      return attached;
-    }
-
-    const busy = checkBusy(c, gate, body.sessionId);
-    if (busy) {
-      return busy;
-    }
-
-    const session = harness.session(body.sessionId);
-    const entered = gate.enter(session.id);
-    if (entered === null) {
-      return c.json({ error: 'session_busy' }, 409);
-    }
-    const turn = turns.start(session.id, body.clientMsgId);
-
-    return streamSSE(c, async (stream) => {
-      let aborted = false;
-      let warnings: TurnWarnings | null = null;
-      const writes: Promise<void>[] = [];
-      let outcome: TurnOutcome | null = null;
-
-      stream.onAbort(() => {
-        aborted = true;
-      });
-
-      const notify = (event: string, data: unknown) => {
-        if (aborted) {
-          return;
-        }
-        writes.push(
-          stream.writeSSE({ event, data: JSON.stringify(data) }).catch(() => {
-            aborted = true;
-          }),
-        );
-      };
-
-      const release = await entered;
-      try {
-        notify('session', { sessionId: session.id });
-
-        let prepared: BudgetPrepareResult;
-        try {
-          prepared = budget.prepare(session.id, body.extraBudget, turn.turnId);
-        } catch (error) {
-          const payload =
-            error instanceof BudgetExtraError
-              ? { error: 'budget_extra_exceeds_hard_cap', message: error.message }
-              : { error: 'budget_unavailable', message: errorMessage(error) };
-          outcome = {
-            sessionId: session.id,
-            status: error instanceof BudgetExtraError ? 400 : 500,
-            body: payload,
-          };
-          turn.settle(outcome);
-          await Promise.all(writes);
-          if (!aborted) {
-            await stream.writeSSE({ event: 'error', data: JSON.stringify(payload) });
-          }
-          return;
-        }
-
-        if (prepared.warning) {
-          notify('budget.warning', prepared.warning);
-        }
-        warnings = new TurnWarnings(
-          { maxSteps: prepared.directive.maxSteps, maxTurnMs: prepared.directive.maxTurnMs },
-          (warning) => notify('budget.warning', warning),
-        );
-        warnings.start();
-
-        const executed = await executeTurn(
-          session,
-          body.text,
-          prepared,
-          budget,
-          (notification) => {
-            if (notification.method === 'session.event') {
-              warnings?.onEvent(notification.params.event as { type?: unknown });
-            }
-            notify('notification', notification);
-          },
-          onTurnEvents,
-        );
-        outcome = executed.outcome;
-        turn.settle(outcome);
-
-        await Promise.all(writes);
-        if (!aborted) {
-          if (outcome.status === 200 && outcome.result) {
-            await stream.writeSSE({
-              event: 'done',
-              data: JSON.stringify(outcome.result),
-            });
-          } else if (outcome.status === 429) {
-            await stream.writeSSE({
-              event: 'budget.exceeded',
-              data: JSON.stringify(outcome.body),
-            });
-            await stream.writeSSE({ event: 'error', data: JSON.stringify(outcome.body) });
-          } else {
-            await stream.writeSSE({ event: 'error', data: JSON.stringify(outcome.body) });
-          }
-        }
-      } finally {
-        warnings?.dispose();
-        turn.settle(outcome ?? internalError(session.id));
-        budget.clear(session.id);
-        release();
-      }
-    });
-  });
-
   app.get('/api/v1/events', (c) => {
     const sessionId = c.req.query('session_id');
     if (sessionId === undefined || !isSafeSessionId(sessionId)) {
@@ -599,124 +396,6 @@ function isFile(file: string): boolean {
   }
 }
 
-/** Answer a retry of an in-flight or recently completed turn instead of starting another. */
-function attach(c: Context, turns: TurnRegistry, body: ChatBody) {
-  if (body.clientMsgId === undefined) {
-    return null;
-  }
-  const entry = turns.get(body.clientMsgId);
-  if (entry === undefined) {
-    return null;
-  }
-  if (body.sessionId !== undefined && body.sessionId !== entry.sessionId) {
-    return c.json({ error: 'client_msg_in_use' }, 409);
-  }
-  return entry.outcome.then((outcome) =>
-    c.json(outcome.body, outcome.status as 200 | 400 | 429 | 502),
-  );
-}
-
-function attachStream(c: Context, turns: TurnRegistry, body: ChatBody) {
-  if (body.clientMsgId === undefined) {
-    return null;
-  }
-  const entry = turns.get(body.clientMsgId);
-  if (entry === undefined) {
-    return null;
-  }
-  if (body.sessionId !== undefined && body.sessionId !== entry.sessionId) {
-    return c.json({ error: 'client_msg_in_use' }, 409);
-  }
-
-  return streamSSE(c, async (stream) => {
-    await stream.writeSSE({
-      event: 'session',
-      data: JSON.stringify({ sessionId: entry.sessionId }),
-    });
-    const outcome = await entry.outcome;
-    if (outcome.status === 200 && outcome.result) {
-      await stream.writeSSE({ event: 'done', data: JSON.stringify(outcome.result) });
-    } else if (outcome.status === 429) {
-      await stream.writeSSE({ event: 'budget.exceeded', data: JSON.stringify(outcome.body) });
-      await stream.writeSSE({ event: 'error', data: JSON.stringify(outcome.body) });
-    } else {
-      await stream.writeSSE({ event: 'error', data: JSON.stringify(outcome.body) });
-    }
-  });
-}
-
-function checkBusy(c: Context, gate: RunGate, sessionId: string | undefined) {
-  if (sessionId !== undefined && gate.isBusy(sessionId)) {
-    return c.json({ error: 'session_busy' }, 409);
-  }
-  return null;
-}
-
-async function readChatBody(c: Context): Promise<ChatBody | null> {
-  let value: unknown;
-  try {
-    value = await c.req.json();
-  } catch {
-    return null;
-  }
-
-  if (!value || typeof value !== 'object') {
-    return null;
-  }
-
-  const { text, sessionId, extraBudget, clientMsgId } = value as {
-    text?: unknown;
-    sessionId?: unknown;
-    extraBudget?: unknown;
-    clientMsgId?: unknown;
-  };
-  if (typeof text !== 'string' || text.trim().length === 0) {
-    return null;
-  }
-  if (sessionId !== undefined && (typeof sessionId !== 'string' || !isSafeSessionId(sessionId))) {
-    return null;
-  }
-  if (
-    clientMsgId !== undefined &&
-    (typeof clientMsgId !== 'string' || !isSafeClientMsgId(clientMsgId))
-  ) {
-    return null;
-  }
-  const extra = readExtraBudget(extraBudget);
-  if (extra === null) {
-    return null;
-  }
-
-  return {
-    text,
-    ...(sessionId !== undefined ? { sessionId } : {}),
-    ...(extra !== undefined ? { extraBudget: extra } : {}),
-    ...(clientMsgId !== undefined ? { clientMsgId } : {}),
-  };
-}
-
-function readExtraBudget(value: unknown): ExtraBudget | null | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return null;
-  }
-
-  const extra: { steps?: number; minutes?: number; tokens?: number } = {};
-  for (const key of ['steps', 'minutes', 'tokens'] as const) {
-    const raw = (value as Record<string, unknown>)[key];
-    if (raw === undefined) {
-      continue;
-    }
-    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 1) {
-      return null;
-    }
-    extra[key] = raw;
-  }
-  return extra;
-}
-
 function isPublicApiPath(path: string): boolean {
   return (
     path === '/api/v1/health' || path === '/api/v1/auth/login' || path === '/api/v1/auth/logout'
@@ -748,8 +427,4 @@ function clientKey(c: Context): string {
   const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
   const real = c.req.header('x-real-ip')?.trim();
   return (forwarded || real || remote || 'unknown').slice(0, 200);
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

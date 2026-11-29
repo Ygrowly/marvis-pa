@@ -20,8 +20,8 @@ export interface TurnExecution {
 
 /**
  * Run one turn and map it to the response shape shared by owners and reconnects.
- * A failed harness call is an outcome, not an exception: both the M0 routes and
- * the background runner must publish the same body.
+ * A failed harness call is an outcome, not an exception: the background runner
+ * must publish the same body on every path.
  */
 export async function executeTurn(
   session: ChatSession,

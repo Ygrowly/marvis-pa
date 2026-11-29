@@ -1,5 +1,5 @@
 /**
- * M0 serializes runs: one run at a time spends the shared daily budget.
+ * Runs are globally serialized: one run at a time spends the shared daily budget.
  *
  * Different sessions queue behind a global tail; a second request for a
  * session that is already queued or running is rejected instead so the caller

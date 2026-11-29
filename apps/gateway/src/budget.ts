@@ -61,7 +61,7 @@ export interface TokenUsage {
 export interface BudgetDirective {
   readonly version: typeof DIRECTIVE_VERSION;
   readonly sessionId: string;
-  /** Gateway turn id; optional for M0 compatibility routes. */
+  /** Gateway turn id; tests may omit it. */
   readonly turnId?: string;
   readonly issuedAt: number;
   readonly expiresAt: number;
@@ -222,7 +222,7 @@ export class BudgetLedger implements ChatBudget {
     }
   }
 
-  /** Warning state is in-memory; a restart may repeat one warning per day (M0). */
+  /** Warning state is in-memory; a restart may repeat one warning per day. */
   private dailyWarning(
     used: number,
     directive: BudgetDirective,

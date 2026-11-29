@@ -130,15 +130,9 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 - `POST /api/v1/auth/login` / `logout`；`GET /api/v1/auth/me`。
 - `GET /` 静态 Web：`apps/web/dist` 存在时自动托管（`MARVIS_WEB_DIST` 可覆盖；未构建则只提供 API）；`index.html` 在 gateway 启动时读入，重新构建后需重启 gateway；`/assets/*` 内容哈希长缓存，`index.html` / SPA fallback `no-cache`；未知无扩展名路径 fallback `index.html`，带扩展名或 `/api/*` 返回 404。
 
-### 3.4 M0 兼容路由：gateway 在一轮请求里的作用
+### 3.4 gateway 在一轮请求里的作用
 
-M1-1c 起新客户端走 `chat.send` + `/api/v1/events`。M0 的两个路由暂时保留，CLI/Web 迁移完成后删除；它们仍直接托管一次 run，不写 SSE ring。
-
-| 路由 | 形态 |
-|---|---|
-| `POST /api/v1/chat` | JSON `{sessionId, finalResponse, finishReason}`；预警附 `warning` |
-| `POST /api/v1/chat/stream` | SSE `session` / `notification` / `budget.warning` / `budget.exceeded` / `done` / `error` |
-| 请求体 | `{text, sessionId?, clientMsgId?, extraBudget?}`；`text` 非空；`sessionId` 限 `[A-Za-z0-9._-]{1,200}`，`clientMsgId` 限 `[A-Za-z0-9._:-]{1,200}` |
+所有客户端走 `chat.send` + `/api/v1/events`；M0 的 `/api/v1/chat` / `/chat/stream` 已删除。
 
 **职责边界**
 
@@ -154,22 +148,25 @@ gateway 存在的理由：CLI 可断可多开，但 turn 只能有一个宿主�
 **一轮时序**
 
 ```text
-CLI                gateway                              dsh / budget-guard
- │ POST /chat        │                                      │
- ├──────────────────>│ 1 validate                           │
- │                   │ 2 clientMsgId hit? ──yes──> attach ──┼──> wait same outcome
- │                   │ 3 session busy? ──yes──> 409         │
- │                   │ 4 session(id): resume-first          │
- │                   │ 5 gate.enter: mark busy, queue       │
- │                   │ 6 turns.begin(clientMsgId)           │
- │                   │ 7 await lock → budget.prepare        │
- │                   │      scan logs + pending             │
- │                   │      write directive ───────────────>│ turn/start: read once
- │                   │ 8 session.run ──────────────────────>│ loop: pre-step check
- │                   │<──────────────── session events ─────┤ stop → turn/end hook:budget:*
- │                   │ 9 record(events) → pending           │
- │                   │    turn/end → 429 / 502 / 200        │
- │<── SSE/JSON ──────┤ 10 finally: settle, clear, release   │
+CLI/Web                    gateway                              dsh / budget-guard
+ │ GET /events?session_id     │                                      │
+ ├───────────────────────────>│ subscribe (ready)                    │
+ │ POST /rpc chat.send        │                                      │
+ ├───────────────────────────>│ 1 validate + client_msg_id idempotency
+ │                            │ 2 session busy? ──yes──> 4090        │
+ │                            │ 3 harness.session(id): resume-first  │
+ │                            │ 4 gate.enter: mark busy, queue       │
+ │                            │ 5 turns.start → return turn_id       │
+ │<── {turn_id, session_id} ──┤                                      │
+ │                            │ 6 await lock → budget.prepare        │
+ │                            │      scan logs + pending             │
+ │                            │      write directive ───────────────>│ turn/start: read once
+ │                            │ 7 session.run ──────────────────────>│ loop: pre-step check
+ │<── SSE turn.start/step/... ─┤<──────── session events ─────────────┤ stop → turn/end hook:budget:*
+ │                            │ 8 record(events) → pending           │
+ │<── SSE turn.end ────────────┤    settle, clear, release            │
+ │ POST /rpc chat.cancel       │                                      │
+ ├───────────────────────────>│ write cancel directive (best effort) ─>│ poll / next pre-step
 ```
 
 **RunGate**
@@ -180,7 +177,7 @@ B:        queue─────────[lock]──run──[release]
 same session, second request → 409 session_busy（不排队）
 ```
 
-日账本不是实时预留；并发 run 会基于同一快照判断 → 合计超支。M0 全局串行，吞吐 1；M1 预算预留后放开。
+日账本不是实时预留；并发 run 会基于同一快照判断 → 合计超支。当前全局串行，吞吐 1；预算预留后放开。
 
 **TurnRegistry**
 
@@ -189,15 +186,14 @@ same session, second request → 409 session_busy（不排队）
 | 情况 | 行为 |
 |---|---|
 | 首个 id | `begin()` 建 owner，执行 run |
-| 同 id 重试（进行中） | attach，等同一个 outcome，不 run / 不记账 |
-| 同 id 重试（已结束） | 立即返回 outcome；流式只补 `session` + 终态帧 |
-| 同 id 换 sessionId | 409 `client_msg_in_use` |
+| 同 id 重试（进行中 / 已结束） | 返回同一个 `{turn_id, session_id, replayed: true}`，不 run / 不记账 |
+| 同 id 换 sessionId | RPC `4091 client_msg_in_use` |
 | 无 clientMsgId | 不去重 |
 | gateway 重启 | 窗口丢失，同 id 当新 turn |
 
 - settle 只生效一次；`finally` 兜底，防 promise 悬挂；结束后保留 5 分钟，`get` / `begin` 时清理。
-- 流式 attach 不重放中间事件：只补 `session` + `done` / `budget.exceeded` + `error` / `error`。
-- CLI 只在收到 `session` 帧后重试（最多 3 次，同 id / 同 sessionId）；无法区分重启，属已知限制。
+- 收到 `replayed: true` 的客户端用 `replay=all` 连接 `/events`，补已发生的帧；gateway 不在 HTTP 响应里重放中间事件。
+- CLI 对 `chat.send` 的传输失败 / 5xx 用同 `client_msg_id` 重试一次；无法区分重启，属已知限制。
 
 **预算 / provider / workspace**
 
@@ -412,6 +408,8 @@ usage_daily (
 - M1.5 上云的真实成本 / 运维时间。
 
 ## 12. 变更记录
+
+- 2026-11-29：v0.16，删除 M0 兼容路由 `POST /api/v1/chat`、`/api/v1/chat/stream`；CLI / Web 统一走 `chat.send` + `/api/v1/events`。原先只经旧路由覆盖的 indexer / 预算预警 / budget 终帧测试迁移到 `TurnRunner` 与 `harness` 单测。
 
 - 2026-11-29：v0.13，M1-3 Web：新增 React + Vite SPA（`apps/web`）：Cookie 同源登录、会话列表 / 历史、新会话 / 续聊、SSE 事件渲染、取消、重连与 `resync`；选中会话写入 `#session=<id>`，刷新 / 重新登录自动恢复；`resync` 按 seq 合并 fetch 期间到达的实时消息；取消失败回到运行态。SSE `ready` 增加 `active_turn_id`，打开正在运行的会话即可恢复运行态并取消；gateway 在 `apps/web/dist` 存在时托管静态文件并做 SPA fallback，`/assets/*` 内容哈希长缓存、`index` no-cache，`MARVIS_WEB_DIST` 可覆盖；POST 仅接受 `application/json`（415 兜底）；本地模式校验浏览器 `Origin` 为 loopback；根脚本加 `dev` / `web` / `build`，Web 使用独立 tsconfig 类型检查。验证：typecheck、lint、303 tests、`vite build`、临时端口 8899 静态 smoke（`/`、SPA fallback、真实 asset、缺失 asset 404、`/api` 与 `/api/*` 404、cache 头、JSON-only、Origin 校验）通过；真实浏览器交互与密码模式登录 NOT RUN。
 - 2026-11-29：v0.12，M1-2 review 修复：`session.history` 把不可读的 sessions 目录 / 日志映射为 `4000`（只有确实不存在才是 `4004`），读取改为异步避免阻塞 SSE；CLI `resync` 用 `last_seq` 与已见 dsh seq 的较大值作游标，跳过历史已覆盖的实时消息；事件流 15s 未收到 `ready` 判失败；非 loopback `http://` 登录前警告明文传输；补全方法清单与 `source.kind` 过滤说明。

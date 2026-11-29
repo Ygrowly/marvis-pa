@@ -30,7 +30,7 @@
 - [x] **环境**：**Node 24+**（dsh 要求）+ pnpm；monorepo 结构 `plugins/*`（dsh 插件）+ `apps/*`（cli、web、gateway 客户端）+ `packages/*`（共享库）
 - [x] TS 工程规范：tsc + vitest + biome（lint 规则从第一天就上——Lauren Tan：纠正固化为规则，不写文档）
 - [x] **dsh 跑通**：`sdk-minimal` profile 起服务，CLI 经 gateway 连上对话；模型适配器接一个 provider（配置可换）——`opencode-go`（pi-ai / OpenAI-compatible，`deepseek-v4.1-flash`）真实对话已验证
-- [x] **gateway 骨架**：Hono + `/api/v1/health` + `/api/v1/rpc` echo + SSE echo；CLI 通过 gateway 对话（localhost，无 auth）——新增 `/api/v1/chat` 与 `/api/v1/chat/stream`
+- [x] **gateway 骨架**：Hono + `/api/v1/health` + `/api/v1/rpc` echo + SSE echo；CLI 通过 gateway 对话（localhost，无 auth）——新增 `/api/v1/chat` 与 `/api/v1/chat/stream`（M1-3 后已删除，统一走 JSON-RPC + `/api/v1/events`）
 - [x] **第一个自研插件** `plugin/budget-guard`：单轮步数 / 时间 + 每日 token；80% 预警、100% 安全停止——挂 dsh 事件钩子实现，不碰内核；口径见 [`modules/budget-guard.md`](modules/budget-guard.md)
 - [x] **会话日志消费**：读 dsh 仅追加事件日志，写一个 replay 小工具验证崩溃恢复（重放重建状态）——`marvis replay <session.jsonl>`；真实 provider 下 mid-turn kill → 重启 resume → 回答出上一轮口令，已验证
 - [x] 工具权限三级标注落地：先注册 3 个工具（`memory_note`、`file_read`、`web_search`），L2/L3 走 dsh 审批策略——真实模型下 L1 成功 + 审计、L2/L3 无审批服务时 fail-closed 已验证；真实审批链路 M3 接 approval 插件时补；口径见 [`modules/tools.md`](modules/tools.md)
