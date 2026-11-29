@@ -131,10 +131,16 @@ describe('auth service', () => {
     const auth = passwordService();
     const web = auth.issueToken('web');
     const cli = auth.issueToken('cli');
+    const [header, body, signature] = web.token.split('.');
+    if (header === undefined || body === undefined || signature === undefined) {
+      throw new Error('issued token is not a JWT');
+    }
+    // Flip a payload bit; flipping the last base64url char can decode to the
+    // same bytes because padding bits are ignored.
+    const tamperedBody = `${body[0] === 'A' ? 'B' : 'A'}${body.slice(1)}`;
+    const tampered = `${header}.${tamperedBody}.${signature}`;
 
-    expect(
-      auth.authenticate(new Headers({ cookie: `${auth.cookieName}=${web.token.slice(0, -1)}x` })),
-    ).toBeNull();
+    expect(auth.authenticate(new Headers({ cookie: `${auth.cookieName}=${tampered}` }))).toBeNull();
     expect(
       auth.authenticate(new Headers({ cookie: `${auth.cookieName}=${cli.token}` })),
     ).toBeNull();
