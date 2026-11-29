@@ -1,7 +1,7 @@
 # gateway / cli / web / infra（入口与部署）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.12（2026-11-29，M1-2 CLI + review 修复：`session.history` 区分 4004/4000、resync 按 `last_seq` 去重、远程 HTTP 登录警告）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.13（2026-11-29，M1-3 Web：React + Vite SPA、Cookie 同源登录、SSE 聊天、gateway 托管构建产物）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -97,7 +97,7 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 ### 3.2 SSE
 
 - `GET /api/v1/events?session_id=...`；Web 用 Cookie，CLI 用 Bearer + `fetch` 流（`EventSource` 不能自定义 header）。
-- 连接后先发 `ready {session_id, mode: "live" | "replay" | "resync"}`；此后该 session 的 turn 事件广播给所有订阅者。
+- 连接后先发 `ready {session_id, mode: "live" | "replay" | "resync", active_turn_id}`；`active_turn_id` 是本进程内该 session 仍在排队 / 运行的 turn（无则 `null`），客户端据此恢复运行态与取消入口。此后该 session 的 turn 事件广播给所有订阅者。
 - 事件（derived，不是 dsh 原始 notification）：
 
 | event | data | 触发 |
@@ -125,10 +125,10 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 
 ### 3.3 REST / 静态
 
-- `GET /api/v1/health`：`{status, version, db, dsh, last_event_at}`；不泄露内部路径 / 密钥。
-- `GET /api/v1/usage?range=7d`：请求数 / tokens / 成本；admin only。
+- `GET /api/v1/health`：`{ok, service, version, db}`；不泄露内部路径 / 密钥。
+- `GET /api/v1/usage?range=7d`：请求数 / tokens / 成本；M1-4 可观测落地（当前未实现）。
 - `POST /api/v1/auth/login` / `logout`；`GET /api/v1/auth/me`。
-- `GET /` 静态 Web；`/assets/*` 长缓存；`index.html` no-cache；未知路径 fallback `index.html`（`/api/*` 除外）。
+- `GET /` 静态 Web：`apps/web/dist` 存在时自动托管（`MARVIS_WEB_DIST` 可覆盖；未构建则只提供 API）；`index.html` 在 gateway 启动时读入，重新构建后需重启 gateway；`/assets/*` 内容哈希长缓存，`index.html` / SPA fallback `no-cache`；未知无扩展名路径 fallback `index.html`，带扩展名或 `/api/*` 返回 404。
 
 ### 3.4 M0 兼容路由：gateway 在一轮请求里的作用
 
@@ -218,7 +218,8 @@ same session, second request → 409 session_busy（不排队）
 - CSRF：Cookie 认证的写请求要求 `X-Marvis-CSRF: 1` + SameSite；CLI Bearer 不需要。`/auth/logout` 为公开端点（只清 Cookie），不要求 CSRF。
 - CORS：生产同源；开发用 Vite proxy；不开 `*`。
 - 限流：登录 5 次/分/IP；`password` 模式下 RPC 120 次/分/audience+IP；内存计数，429；不引入 Redis。
-- 请求体上限 1MB；只收 JSON；SSE 不收 body。
+- 请求体上限 1MB；POST 只收 `application/json`（`/auth/logout` 除外，其它 → 415），浏览器跨源表单 / `text/plain` 因此进不来；SSE 不收 body。
+- 本地模式的浏览器请求若带 `Origin`，只允许 loopback（`localhost` / `127.0.0.1` / `[::1]`），否则 403；CLI / curl 无 `Origin` 不受影响。
 - 响应头：`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`；CSP / HSTS 等 Web / 云上线时补。
 - 日志脱敏：`authorization` / `cookie` / `password` / `token` 不入日志；不记录会话正文。
 - L3：外部动作（发消息 / 发邮件 / 开放接口写）仍先问；gateway 只传递审批，不自动执行。
@@ -301,10 +302,13 @@ usage_daily (
 
 ### 6.2 Web
 
-- React + Vite + TS SPA；`apps/web`；构建产物由 gateway 托管。
-- v1 页面：登录（远程）/ 聊天 / 今日计划 / 晚三对照 / 周检入口 / 设置；dashboard / 掌握度 / issue 随模块补。
-- SSE 用 `EventSource`（Cookie 同源）；断线重连；发送用 JSON-RPC。
-- 状态：先用 React Query / SWR 级缓存；不引 Redux；共享类型来自 `packages/shared`。
+- React + Vite + TS SPA；`apps/web`；构建产物 `apps/web/dist` 由 gateway 托管。开发时 Vite 5173 把 `/api` proxy 到 gateway 8787。
+- 已实现（M1-3）：密码 / 本地模式登录（同源 HttpOnly Cookie）、会话列表、历史加载、新会话 / 续聊、SSE 渲染、取消、断线重连与 `resync` 补历史。
+- 状态：纯 React state + fetch / `EventSource`（`api.ts` 管传输、`chat-state.ts` 管纯状态）；暂不引 React Query / Redux。共享类型先在 `apps/web/src/api.ts`，方法增多后再抽 `packages/shared`。
+- 去重：历史用 `session.history` 的 `last_seq`，实时帧用 dsh seq（`d:<session>:<seq>`）；`resync` 重拉历史时按 seq 合并 fetch 期间到达的实时消息，并保留尚未入库的本地消息，不只按文本去重。
+- 会话恢复：选中会话写入 `#session=<id>`，刷新 / 重新登录后自动打开；新建对话清空 hash。取消失败回到运行态并提示，`finished` / `4004` 清运行态。
+- 登录：`POST /api/v1/auth/login` 带 `client="web"` 换 Cookie；Cookie 写操作带 `x-marvis-csrf: 1`；local 模式跳过登录。密码模式走 HTTP 调试需 `AUTH_COOKIE_SECURE=false`；非 loopback 的 HTTP 登录页会显示明文传输警告，远程必须 HTTPS。
+- 页面：当前登录 + 聊天；今日计划 / 晚三对照 / 周检入口随 proactive / coach 模块接入，不在 Web 里先造假数据。
 - PWA：M1.5 加 manifest + service worker；Web Push v1.x。
 - 不在 Web 里做业务规则；按钮只是调用 gateway 方法。
 
@@ -312,7 +316,7 @@ usage_daily (
 
 ### 7.1 本地（v1 主）
 
-- 开发：`pnpm dev`（gateway + Vite）；`AUTH_MODE=local`；SQLite `data/marvis.db`；dsh 日志 `data/dsh/sessions/`。
+- 开发：`pnpm dev`（gateway + Vite，Web 5173 proxy `/api` → 8787）；`AUTH_MODE=local`；SQLite `data/marvis.db`；dsh 日志 `data/dsh/sessions/`。本地验证形态：`pnpm build` 后由 gateway 在 8787 同端口托管 `apps/web/dist`（gateway 仍以 tsx 运行）；生产容器 / Docker 见 M1-4。
 - 生产：`docker compose up -d`；`app` 容器 + 可选 `caddy`；数据卷 `E:\marvis-data:/data`（Windows）。
 - 访问：`http://127.0.0.1:8787`；手机 / 另一台机器用 Tailscale；不映射公网端口。
 - 备份：每日 `VACUUM INTO` SQLite + tar `sessions/` + 配置（不含密钥）→ 数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`）；保留 7 日 + 4 周。
@@ -409,6 +413,7 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-11-29：v0.13，M1-3 Web：新增 React + Vite SPA（`apps/web`）：Cookie 同源登录、会话列表 / 历史、新会话 / 续聊、SSE 事件渲染、取消、重连与 `resync`；选中会话写入 `#session=<id>`，刷新 / 重新登录自动恢复；`resync` 按 seq 合并 fetch 期间到达的实时消息；取消失败回到运行态。SSE `ready` 增加 `active_turn_id`，打开正在运行的会话即可恢复运行态并取消；gateway 在 `apps/web/dist` 存在时托管静态文件并做 SPA fallback，`/assets/*` 内容哈希长缓存、`index` no-cache，`MARVIS_WEB_DIST` 可覆盖；POST 仅接受 `application/json`（415 兜底）；本地模式校验浏览器 `Origin` 为 loopback；根脚本加 `dev` / `web` / `build`，Web 使用独立 tsconfig 类型检查。验证：typecheck、lint、303 tests、`vite build`、临时端口 8899 静态 smoke（`/`、SPA fallback、真实 asset、缺失 asset 404、`/api` 与 `/api/*` 404、cache 头、JSON-only、Origin 校验）通过；真实浏览器交互与密码模式登录 NOT RUN。
 - 2026-11-29：v0.12，M1-2 review 修复：`session.history` 把不可读的 sessions 目录 / 日志映射为 `4000`（只有确实不存在才是 `4004`），读取改为异步避免阻塞 SSE；CLI `resync` 用 `last_seq` 与已见 dsh seq 的较大值作游标，跳过历史已覆盖的实时消息；事件流 15s 未收到 `ready` 判失败；非 loopback `http://` 登录前警告明文传输；补全方法清单与 `source.kind` 过滤说明。
 - 2026-11-29：v0.11，M1-2 CLI：CLI 从 M0 `/chat/stream` 迁到 `chat.send` + `/api/v1/events` + `chat.cancel`；新增 `session.history`（读 dsh JSONL，默认 50 条，`last_seq` 供 resync 去重）；SSE 新增 `replay=all` 供「先 send 后连」的新 session 重放 ring，`ready` 带 `mode`；`budget.warning` / `budget.exceeded` 补 `turn_id`，避免重放旧轮时误显示；CLI 实现 login / logout / config / chat / sessions / history / cancel / health / replay，token 0600 且按 URL 隔离。
 - 2026-11-28：v0.10，M1-1c review 修复：`chat.send` 显式 `session_id` 先查索引，未知 → 4004（`client_msg_id` 重放优先）；`g:` SSE id 加进程 boot 标识，重启后的旧 id 不会误命中；排队 turn 取消立即 settle + `turn.end`（gate 槽位仍按全局串行释放）；增量索引不再用 user message 回填标题；`blocked` / 非用户 `aborted` 的 `turn.end` 改为 `error` + code。真实 provider 复验：新建 / 二次 send 均 `ok`，未知 session 4004，mid-turn cancel 只产生一个 `cancelled` 终帧。

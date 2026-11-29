@@ -13,5 +13,6 @@
     "types": ["node"],
     "noEmit": true
   },
-  "include": ["apps/**/*.ts", "packages/**/*.ts", "plugins/**/*.ts", "vitest.config.ts"]
+  "include": ["apps/**/*.ts", "packages/**/*.ts", "plugins/**/*.ts", "vitest.config.ts"],
+  "exclude": ["apps/web"]
 }

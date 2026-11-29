@@ -68,6 +68,17 @@ export class TurnRegistry {
     return entry === undefined ? undefined : toHandle(entry);
   }
 
+  /** Turn id still open (queued or running) for a session, if any. */
+  activeForSession(sessionId: string): string | null {
+    this.prune();
+    for (const [turnId, entry] of this.byTurnId) {
+      if (entry.sessionId === sessionId && entry.settledAt === null) {
+        return turnId;
+      }
+    }
+    return null;
+  }
+
   start(sessionId: string, clientMsgId?: string): TurnEntry {
     this.prune();
     const existing = clientMsgId === undefined ? undefined : this.byClientMsgId.get(clientMsgId);

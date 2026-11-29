@@ -115,16 +115,19 @@ eval 读事件与表，不改状态
 - **规则落代码**：目标录入、派单上限、复盘判据在 schema / 代码 / 测试，不落 prompt；方法出处见 `METHODS.md`。
 - **可解释**：每条记忆 / 证据带 `source_ref`，可查看、可编辑、可归档。
 
-## 8. 本地运行（M0 当前）
+## 8. 本地运行（M1 当前）
 
 前置：Node 24+、pnpm；`sdk-minimal` profile 已装在 `data/dsh/profiles/`（本机数据，git-ignored）。
 
 ```powershell
 $env:OPENCODE_API_KEY = '<key>'   # 或写进仓库根目录 .env（git-ignored）；已有 env 优先
-pnpm gateway                       # http://127.0.0.1:8787
+pnpm dev                           # gateway 8787 + Web Vite 5173（/api proxy 到 gateway）
+# 或分开：pnpm gateway / pnpm web
 pnpm cli chat "你好"               # 另一终端；继续会话加 --session <id>
+pnpm build                         # 构建 apps/web/dist；之后 gateway 在 8787 同端口托管 Web
 ```
 
+- Web 开发地址 `http://127.0.0.1:5173`；本地验证形态构建后直接开 `http://127.0.0.1:8787`。gateway 启动时缓存 `index.html`，构建后需重启 gateway 才会切到新产物；生产容器见 M1-4。
 - gateway 启动时读取仓库根 `.env`（`process.loadEnvFile`），已有环境变量优先；key 不进仓库 / 日志 / 文档。
 - gateway 启动时若未设置 `MARVIS_WORKSPACE`，默认仓库根；dsh turn 与 `file_read` 共用同一 workspace，避免相对路径解析到 `apps/gateway`。
 

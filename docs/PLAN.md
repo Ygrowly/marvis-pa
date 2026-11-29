@@ -47,9 +47,10 @@
 
 **目标**：本地一键启动，CLI + Web 都能用；工程化链条一次到位。
 
-- [ ] `gateway/api`：**Hono BFF**——会话索引、SSE、单用户鉴权（本地 loopback 无 auth / 远程密码 + Cookie）、静态 Web；**CLI/Web 唯一入口**
-- [ ] `cli`：chat / quick capture / today / evening；本地/远程同一 API；token 存 `~/.config/marvis/config.json`（0600）
-- [ ] `apps/web`：React + Vite SPA——登录（远程）、聊天、今日计划、周检入口；PWA 后补
+- [x] `gateway/api`：**Hono BFF**——会话索引、SSE、单用户鉴权（本地 loopback 无 auth / 远程密码 + Cookie）、静态 Web；**CLI/Web 唯一入口**（M1-1 / M1-3）
+- [ ] `cli`：chat / quick capture / today / evening；本地/远程同一 API；token 存 `~/.config/marvis/config.json`（0600）——chat / sessions / history / cancel 已实现（M1-2）；quick capture / today / evening 随对应模块接入
+- [x] `apps/web`：React + Vite SPA——登录（远程）、会话、聊天、SSE（M1-3）
+- [ ] `apps/web`：今日计划 / 晚三对照 / 周检入口随 proactive / coach 模块接入；PWA 后补
 - [ ] Dockerfile + docker-compose（app + 可选 Caddy）；数据卷本地优先
 - [ ] GitHub Actions：lint → test → build → Docker build；云部署留到 M1.5
 - [ ] 基础可观测：pino 请求日志 + `/health` + 用量统计（tokens/成本每日汇总）

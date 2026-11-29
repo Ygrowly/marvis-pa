@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { HarnessNotification, RunResult } from '@deepseek-ai/dsh-sdk-client';
 import { describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
@@ -11,6 +14,7 @@ import {
 import { SessionEventBus } from './event-bus.js';
 import { type ChatHarness, extractFailure } from './harness.js';
 import { SqliteSessionRepository } from './session-store.js';
+import { TurnRegistry } from './turn-registry.js';
 import type { BudgetWarning } from './warnings.js';
 
 const TEST_DIRECTIVE: BudgetDirective = {
@@ -297,6 +301,44 @@ describe('gateway app', () => {
     }
   });
 
+  it('serves the built web app and falls back to index for SPA routes', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marvis-web-'));
+    fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><div id="root"></div>');
+    fs.mkdirSync(path.join(dir, 'assets'));
+    fs.writeFileSync(path.join(dir, 'assets', 'app.js'), 'console.log("web")');
+
+    try {
+      const app = createApp({ budget: fakeBudget(), webDist: dir });
+
+      const index = await app.request('/');
+      expect(index.status).toBe(200);
+      expect(index.headers.get('cache-control')).toBe('no-cache');
+      await expect(index.text()).resolves.toContain('id="root"');
+
+      const asset = await app.request('/assets/app.js');
+      expect(asset.status).toBe(200);
+      expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+      await expect(asset.text()).resolves.toContain('console.log');
+
+      const spa = await app.request('/sessions/session-1');
+      expect(spa.status).toBe(200);
+      expect(spa.headers.get('cache-control')).toBe('no-cache');
+      await expect(spa.text()).resolves.toContain('id="root"');
+
+      const api = await app.request('/api/v1/nope');
+      expect(api.status).toBe(404);
+
+      const bareApi = await app.request('/api');
+      expect(bareApi.status).toBe(404);
+
+      const missing = await app.request('/assets/missing.js');
+      expect(missing.status).toBe(404);
+      expect(missing.headers.get('cache-control')).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('serves session.list over JSON-RPC', async () => {
     const sessions = new SqliteSessionRepository(':memory:');
     try {
@@ -382,6 +424,16 @@ describe('gateway app', () => {
     });
   });
 
+  it('rejects a non-JSON POST body', async () => {
+    const res = await createApp({ budget: fakeBudget() }).request('/api/v1/rpc', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 'req-3', method: 'session.list' }),
+    });
+    expect(res.status).toBe(415);
+    await expect(res.json()).resolves.toEqual({ error: 'unsupported_media_type' });
+  });
+
   it('reports local auth in local mode', async () => {
     const res = await createApp({ budget: fakeBudget() }).request('/api/v1/auth/me');
     expect(res.status).toBe(200);
@@ -402,6 +454,21 @@ describe('gateway app', () => {
     });
     expect(res.status).toBe(401);
     await expect(res.json()).resolves.toEqual({ error: 'unauthorized' });
+  });
+
+  it('only lets loopback pages call local mode', async () => {
+    const app = createApp({ budget: fakeBudget() });
+
+    const allowed = await app.request('/api/v1/auth/me', {
+      headers: { origin: 'http://127.0.0.1:5173' },
+    });
+    expect(allowed.status).toBe(200);
+
+    const blocked = await app.request('/api/v1/auth/me', {
+      headers: { origin: 'https://evil.example' },
+    });
+    expect(blocked.status).toBe(403);
+    await expect(blocked.json()).resolves.toEqual({ error: 'forbidden_origin' });
   });
 
   it('issues a CLI bearer token that skips CSRF', async () => {
@@ -1146,6 +1213,7 @@ describe('events endpoint', () => {
 
     expect(text).toContain('event: ready');
     expect(text).toContain('"mode":"replay"');
+    expect(text).toContain('"active_turn_id":null');
     expect(text).toContain('event: turn.start');
     expect(text).toContain(target.id);
   });
@@ -1194,5 +1262,26 @@ describe('events endpoint', () => {
 
     expect(text).toContain('"mode":"resync"');
     expect(text).toContain('"reason":"history_gap"');
+  });
+
+  it('reports an active turn in ready so a reconnecting client can cancel it', async () => {
+    const events = new SessionEventBus();
+    const turns = new TurnRegistry();
+    const turn = turns.start('sess-test');
+
+    const app = createApp({ harness: fakeHarness(), budget: fakeBudget(), events, turns });
+    const res = await app.request('/api/v1/events?session_id=sess-test');
+
+    const reader = res.body?.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (!text.includes('event: ready')) {
+      const chunk = await reader?.read();
+      if (chunk === undefined || chunk.done) break;
+      text += decoder.decode(chunk.value);
+    }
+    await reader?.cancel();
+
+    expect(text).toContain(`"active_turn_id":"${turn.turnId}"`);
   });
 });

@@ -8,10 +8,13 @@
     "node": ">=24.22.3"
   },
   "scripts": {
+    "dev": "pnpm --parallel --filter @marvis/gateway --filter @marvis/web run dev",
     "gateway": "pnpm --filter @marvis/gateway dev",
+    "web": "pnpm --filter @marvis/web dev",
     "cli": "pnpm --filter @marvis/cli dev",
+    "build": "pnpm --filter @marvis/web build",
     "auth:hash": "pnpm --filter @marvis/gateway auth:hash",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && pnpm --filter @marvis/web typecheck",
     "test": "vitest run",
     "lint": "biome check .",
     "format": "biome format --write ."

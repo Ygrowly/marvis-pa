@@ -1,4 +1,7 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
 import { getConnInfo } from '@hono/node-server/conninfo';
+import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, setCookie } from 'hono/cookie';
@@ -47,10 +50,13 @@ type AppOptions = {
   cancelDir?: string;
   dshHome?: string;
   history?: SessionHistoryReader;
+  /** Built Vite output; `null` disables static hosting (tests / API-only). */
+  webDist?: string | null;
 };
 
 export function createApp(options: AppOptions = {}) {
   const dshHome = options.dshHome ?? resolveDshHome();
+  const webDist = options.webDist === undefined ? resolveWebDist() : options.webDist;
   const harness = options.harness ?? createHarness();
   const budget = options.budget ?? new BudgetLedger({ dshHome, logger: console });
   const gate = options.gate ?? new RunGate();
@@ -98,6 +104,18 @@ export function createApp(options: AppOptions = {}) {
     }),
   );
 
+  // JSON-only bodies also keep cross-origin form/text posts out of loopback
+  // local mode, where no cookie/CSRF token is involved.
+  app.use('/api/v1/*', async (c, next) => {
+    if (c.req.method === 'POST' && c.req.path !== '/api/v1/auth/logout') {
+      const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
+      if (!contentType.startsWith('application/json')) {
+        return c.json({ error: 'unsupported_media_type' }, 415);
+      }
+    }
+    await next();
+  });
+
   app.use('/api/v1/auth/*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     await next();
@@ -107,6 +125,9 @@ export function createApp(options: AppOptions = {}) {
     if (isPublicApiPath(c.req.path)) {
       await next();
       return;
+    }
+    if (auth.mode === 'local' && !isAllowedLocalOrigin(c.req.header('origin'))) {
+      return c.json({ error: 'forbidden_origin' }, 403);
     }
 
     const context = auth.authenticate(c.req.raw.headers);
@@ -476,6 +497,7 @@ export function createApp(options: AppOptions = {}) {
         {
           session_id: sessionId,
           mode: subscription.missed ? 'resync' : subscription.replay.length > 0 ? 'replay' : 'live',
+          active_turn_id: turns.activeForSession(sessionId),
         },
         { retry: 3000 },
       );
@@ -504,7 +526,77 @@ export function createApp(options: AppOptions = {}) {
     });
   });
 
+  if (webDist !== null) {
+    const indexHtml = readFileSync(path.join(webDist, 'index.html'), 'utf8');
+    const staticRoot = path.resolve(webDist);
+    const staticFiles = serveStatic({ root: staticRoot });
+    app.use('*', async (c, next) => {
+      if (isApiPath(c.req.path)) {
+        await next();
+        return;
+      }
+      if (c.req.path.startsWith('/assets/')) {
+        // Vite emits content-hashed assets; a missing one must stay uncached.
+        const file = path.resolve(staticRoot, `.${c.req.path}`);
+        if (file.startsWith(staticRoot + path.sep) && isFile(file)) {
+          c.header('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      } else {
+        c.header('Cache-Control', 'no-cache');
+      }
+      return staticFiles(c, next);
+    });
+    app.get('*', (c) => {
+      if (isApiPath(c.req.path) || path.extname(c.req.path).length > 0) {
+        return c.notFound();
+      }
+      c.header('Cache-Control', 'no-cache');
+      return c.html(indexHtml);
+    });
+  }
+
   return app;
+}
+
+function resolveWebDist(): string | null {
+  const override = process.env.MARVIS_WEB_DIST?.trim();
+  const dir =
+    override !== undefined && override.length > 0
+      ? path.resolve(override)
+      : path.resolve(import.meta.dirname, '../../web/dist');
+  return existsSync(path.join(dir, 'index.html')) ? dir : null;
+}
+
+function isApiPath(pathname: string): boolean {
+  return pathname === '/api' || pathname.startsWith('/api/');
+}
+
+/** Local mode has no cookie: only loopback pages may drive the agent. */
+function isAllowedLocalOrigin(origin: string | undefined): boolean {
+  if (origin === undefined || origin.length === 0) {
+    return true;
+  }
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  return (
+    host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]'
+  );
+}
+
+function isFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /** Answer a retry of an in-flight or recently completed turn instead of starting another. */
