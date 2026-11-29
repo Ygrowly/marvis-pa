@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BudgetExtraError } from './budget.js';
 import { handleRpc, RPC_ERROR_CODES } from './rpc.js';
+import { SessionLogNotFoundError } from './session-history.js';
 import type { SessionListOptions, SessionRecord, SessionRepository } from './session-store.js';
 import {
   CancelUnavailableError,
@@ -183,6 +184,87 @@ describe('handleRpc session methods', () => {
     };
     const response = await handleRpc(request('session.list'), { sessions: repo });
     expect(response).toMatchObject({
+      error: { code: RPC_ERROR_CODES.sessionUnavailable },
+    });
+  });
+});
+
+describe('handleRpc session.history', () => {
+  it('returns the transcript with a snake_case envelope', async () => {
+    const calls: Array<[string, number]> = [];
+    const response = await handleRpc(request('session.history', { session_id: 'session-1' }), {
+      history: (sessionId, limit) => {
+        calls.push([sessionId, limit]);
+        return {
+          messages: [{ role: 'assistant', text: 'hi', seq: 4, time: 1_004 }],
+          lastSeq: 6,
+        };
+      },
+    });
+
+    expect(calls).toEqual([['session-1', 50]]);
+    expect(response).toEqual({
+      jsonrpc: '2.0',
+      id: 'req-1',
+      result: {
+        session_id: 'session-1',
+        messages: [{ role: 'assistant', text: 'hi', seq: 4, time: 1_004 }],
+        last_seq: 6,
+      },
+    });
+  });
+
+  it('passes an explicit limit and rejects invalid params', async () => {
+    const calls: number[] = [];
+    const history = (_sessionId: string, limit: number) => {
+      calls.push(limit);
+      return { messages: [], lastSeq: null };
+    };
+
+    await handleRpc(request('session.history', { session_id: 'session-1', limit: 5 }), { history });
+    expect(calls).toEqual([5]);
+
+    for (const params of [
+      undefined,
+      {},
+      { session_id: '../bad' },
+      { session_id: 'session-1', limit: 0 },
+      { session_id: 'session-1', limit: 201 },
+      { session_id: 'session-1', limit: 1.5 },
+      { session_id: 'session-1', limit: '5' },
+      [],
+    ]) {
+      const response = await handleRpc(request('session.history', params), { history });
+      expect(response).toMatchObject({ error: { code: RPC_ERROR_CODES.invalidParams } });
+    }
+    expect(calls).toEqual([5]);
+  });
+
+  it('maps a missing log to sessionNotFound and read failures to unavailable', async () => {
+    const missing = await handleRpc(request('session.history', { session_id: 'session-404' }), {
+      history: () => {
+        throw new SessionLogNotFoundError('session-404');
+      },
+    });
+    expect(missing).toMatchObject({
+      error: {
+        code: RPC_ERROR_CODES.sessionNotFound,
+        data: { session_id: 'session-404' },
+      },
+    });
+
+    const broken = await handleRpc(request('session.history', { session_id: 'session-1' }), {
+      history: () => {
+        throw new Error('disk');
+      },
+    });
+    expect(broken).toMatchObject({
+      error: { code: RPC_ERROR_CODES.sessionUnavailable },
+    });
+
+    await expect(
+      handleRpc(request('session.history', { session_id: 'session-1' }), {}),
+    ).resolves.toMatchObject({
       error: { code: RPC_ERROR_CODES.sessionUnavailable },
     });
   });

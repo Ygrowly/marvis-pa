@@ -1,214 +1,299 @@
-import { describe, expect, it, vi } from 'vitest';
-import { type ChatOptions, handleFrame, parseChatArgs, streamChat } from './bin.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { extractGlobalOptions, run, usage } from './bin.js';
+import type { FetchLike } from './client.js';
+import { loadConfig, saveConfig } from './config.js';
 
-type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+const dirs: string[] = [];
 
-function sse(frames: ReadonlyArray<readonly [string, unknown]>): string {
-  return frames
-    .map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
-    .join('');
+function tempConfig(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marvis-cli-bin-'));
+  dirs.push(dir);
+  return path.join(dir, 'marvis', 'config.json');
 }
 
-/** Emit one chunk, then fail the read: a socket drop after the stream started. */
-function interruptedBody(chunk: string): Response {
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function sse(text: string): Response {
   const encoder = new TextEncoder();
-  let pulled = false;
-  const body = new ReadableStream<Uint8Array>({
-    pull(controller) {
-      if (!pulled) {
-        pulled = true;
-        controller.enqueue(encoder.encode(chunk));
-        return;
-      }
-      controller.error(new Error('socket hang up'));
-    },
-  });
-  return new Response(body, { status: 200 });
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(text));
+        controller.close();
+      },
+    }),
+    { status: 200, headers: { 'content-type': 'text/event-stream' } },
+  );
 }
 
-function recordingFetch(responses: ReadonlyArray<() => Response>): {
-  fetchImpl: FetchLike;
-  bodies: Array<Record<string, unknown>>;
-} {
-  const bodies: Array<Record<string, unknown>> = [];
-  let call = 0;
-  const fetchImpl: FetchLike = async (_input, init) => {
-    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-    const next = responses[Math.min(call, responses.length - 1)];
-    call += 1;
-    if (!next) {
-      throw new Error('no response');
-    }
-    return next();
+function collect() {
+  const out: string[] = [];
+  const err: string[] = [];
+  return {
+    out,
+    err,
+    io: { out: (text: string) => out.push(text), err: (text: string) => err.push(text) },
   };
-  return { fetchImpl, bodies };
 }
 
-describe('parseChatArgs', () => {
-  it('joins plain words into the prompt', () => {
-    expect(parseChatArgs(['hello', 'world'])).toEqual({ text: 'hello world' });
-  });
+afterEach(() => {
+  for (const dir of dirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
-  it('parses the session and extra budget options', () => {
+describe('global options', () => {
+  it('extracts --url and --config from any position', () => {
     expect(
-      parseChatArgs([
-        '--session',
-        's1',
-        '--extra-steps',
-        '4',
-        '--extra-minutes',
-        '5',
-        '--extra-tokens',
-        '100000',
-        'keep',
-        'going',
-      ]),
+      extractGlobalOptions(['chat', '--url', 'http://gw', '--config=cfg.json', 'hello', 'world']),
     ).toEqual({
-      text: 'keep going',
-      sessionId: 's1',
-      extraBudget: { steps: 4, minutes: 5, tokens: 100_000 },
+      options: { url: 'http://gw', configPath: 'cfg.json' },
+      args: ['chat', 'hello', 'world'],
+      terminated: false,
     });
   });
 
-  it('rejects unknown options', () => {
-    expect(parseChatArgs(['--nope', 'hi'])).toContain('unknown option');
+  it('stops parsing after --', () => {
+    expect(extractGlobalOptions(['chat', '--', '--url', 'literal'])).toEqual({
+      options: {},
+      args: ['chat', '--url', 'literal'],
+      terminated: true,
+    });
   });
 
-  it('rejects missing and non-positive option values', () => {
-    expect(parseChatArgs(['--session'])).toContain('missing value');
-    expect(parseChatArgs(['--extra-steps', '0', 'hi'])).toContain('positive integer');
-    expect(parseChatArgs(['--extra-tokens', '1.5', 'hi'])).toContain('positive integer');
-  });
-
-  it('requires prompt text', () => {
-    expect(parseChatArgs([])).toContain('usage: marvis chat');
+  it('rejects missing values', () => {
+    expect(extractGlobalOptions(['--url'])).toContain('missing value');
+    expect(extractGlobalOptions(['--config'])).toContain('missing value');
   });
 });
 
-describe('handleFrame', () => {
-  it('maps a budget_exceeded error to the budget outcome', () => {
-    expect(
-      handleFrame({
-        event: 'error',
-        data: { error: 'budget_exceeded', hint: 'Daily token budget reached.' },
-      }),
-    ).toEqual({ kind: 'budget', message: 'Daily token budget reached.' });
+describe('run', () => {
+  it('prints help without loading config or network', async () => {
+    const { io, out } = collect();
+    await expect(run(['help'], { ...io, env: { MARVIS_CONFIG: tempConfig() } })).resolves.toBe(0);
+    expect(out.join('\n')).toBe(usage());
   });
 
-  it('maps a budget.exceeded frame to the budget outcome', () => {
-    expect(handleFrame({ event: 'budget.exceeded', data: { hint: 'start a new turn' } })).toEqual({
-      kind: 'budget',
-      message: 'start a new turn',
+  it('returns usage errors before touching the gateway', async () => {
+    const env = { MARVIS_CONFIG: tempConfig() };
+    const { io, err } = collect();
+    await expect(run(['chat', '--help'], { ...io, env })).resolves.toBe(0);
+    expect(err).toHaveLength(0);
+
+    await expect(run(['--url'], { ...io, env })).resolves.toBe(2);
+    await expect(run(['sessions', '--limit', '0'], { ...io, env })).resolves.toBe(2);
+    await expect(run(['history'], { ...io, env })).resolves.toBe(2);
+    await expect(run(['nope'], { ...io, env })).resolves.toBe(2);
+    await expect(run(['chat', '--', '--help'], { ...io, env })).resolves.toBe(2);
+    expect(err.join('\n')).toContain('unknown command: nope');
+  });
+
+  it('logs in to a local gateway without a token', async () => {
+    const configPath = tempConfig();
+    const { io, out } = collect();
+    const fetchImpl: FetchLike = async (url) => {
+      expect(url).toBe('http://127.0.0.1:8787/api/v1/auth/me');
+      return json({ ok: true, mode: 'local', aud: 'local', via: 'local' });
+    };
+
+    await expect(
+      run(['login'], { ...io, env: { MARVIS_CONFIG: configPath }, fetchImpl }),
+    ).resolves.toBe(0);
+    await expect(loadConfig(configPath)).resolves.toEqual({
+      url: 'http://127.0.0.1:8787',
     });
+    expect(out.join('\n')).toContain('local mode');
   });
 
-  it('keeps other errors as errors', () => {
-    expect(handleFrame({ event: 'error', data: { message: 'missing key' } })).toEqual({
-      kind: 'error',
-      message: 'missing key',
-    });
-  });
+  it('logs in with MARVIS_PASSWORD and never echoes the token', async () => {
+    const configPath = tempConfig();
+    const { io, out, err } = collect();
+    let loginBody: unknown;
+    const fetchImpl: FetchLike = async (url, init) => {
+      if (url.endsWith('/auth/me')) {
+        return json({ error: 'unauthorized' }, 401);
+      }
+      if (url.endsWith('/auth/login')) {
+        loginBody = JSON.parse(String(init?.body));
+        return json({
+          ok: true,
+          mode: 'password',
+          aud: 'cli',
+          token: 'super-secret-token',
+          expires_at: '2026-12-31T00:00:00.000Z',
+        });
+      }
+      throw new Error(`unexpected URL ${url}`);
+    };
 
-  it('prints budget warnings without changing the outcome', () => {
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(
-      handleFrame({
-        event: 'budget.warning',
-        data: { budget: 'tokens', used: 240_000, limit: 300_000 },
+    await expect(
+      run(['login'], {
+        ...io,
+        env: { MARVIS_CONFIG: configPath, MARVIS_PASSWORD: 'hunter2' },
+        fetchImpl,
       }),
-    ).toBeNull();
-    expect(spy).toHaveBeenCalledWith(expect.stringContaining('240000/300000'));
-    spy.mockRestore();
+    ).resolves.toBe(0);
+
+    expect(loginBody).toEqual({ client: 'cli', password: 'hunter2' });
+    await expect(loadConfig(configPath)).resolves.toEqual({
+      url: 'http://127.0.0.1:8787',
+      token: 'super-secret-token',
+    });
+    expect(out.join('\n')).toContain('logged in');
+    expect([...out, ...err].join('\n')).not.toContain('super-secret-token');
   });
-});
 
-function chatOptions(overrides: Partial<ChatOptions> = {}): ChatOptions {
-  return { text: 'hi', clientMsgId: 'cm-1', ...overrides };
-}
+  it('warns before sending credentials to a remote plaintext gateway', async () => {
+    const configPath = tempConfig();
+    const { io, err } = collect();
+    const fetchImpl: FetchLike = async (url) => {
+      if (url.endsWith('/auth/me')) {
+        return json({ error: 'unauthorized' }, 401);
+      }
+      if (url.endsWith('/auth/login')) {
+        return json({
+          ok: true,
+          mode: 'password',
+          aud: 'cli',
+          token: 'remote-token',
+          expires_at: '2026-12-31T00:00:00.000Z',
+        });
+      }
+      throw new Error(`unexpected URL ${url}`);
+    };
 
-describe('streamChat reconnect', () => {
-  it('retries with the same clientMsgId and session after a transport drop', async () => {
-    const { fetchImpl, bodies } = recordingFetch([
-      () =>
-        interruptedBody(
-          sse([
-            ['session', { sessionId: 'sess-1' }],
-            [
-              'notification',
-              { method: 'session.event', params: { event: { type: 'step/start' } } },
+    await expect(
+      run(['--url', 'http://192.0.2.1:8787', 'login'], {
+        ...io,
+        env: { MARVIS_CONFIG: configPath, MARVIS_PASSWORD: 'hunter2' },
+        fetchImpl,
+      }),
+    ).resolves.toBe(0);
+
+    expect(err.join('\n')).toContain('plaintext HTTP');
+    expect(err.join('\n')).not.toContain('remote-token');
+  });
+
+  it('shows config without printing the token and clears it on logout', async () => {
+    const configPath = tempConfig();
+    await saveConfig({ url: 'https://gw.example', token: 'secret-token' }, configPath);
+    const { io, out } = collect();
+
+    await expect(
+      run(['config', '--json'], { ...io, env: { MARVIS_CONFIG: configPath } }),
+    ).resolves.toBe(0);
+    const configJson = JSON.parse(out.join('\n')) as Record<string, unknown>;
+    expect(configJson).toMatchObject({
+      gateway: 'https://gw.example',
+      token_set: true,
+      token_used: true,
+    });
+    expect(JSON.stringify(configJson)).not.toContain('secret-token');
+
+    await expect(run(['logout'], { ...io, env: { MARVIS_CONFIG: configPath } })).resolves.toBe(0);
+    await expect(loadConfig(configPath)).resolves.toEqual({ url: 'https://gw.example' });
+  });
+
+  it('runs chat through JSON-RPC and the SSE stream', async () => {
+    const configPath = tempConfig();
+    const { io, out } = collect();
+    const seen: string[] = [];
+    const fetchImpl: FetchLike = async (url, init) => {
+      seen.push(url);
+      if (url.endsWith('/api/v1/rpc')) {
+        const body = JSON.parse(String(init?.body)) as { method?: unknown };
+        expect(body.method).toBe('chat.send');
+        return json({
+          jsonrpc: '2.0',
+          id: 'id',
+          result: { turn_id: 'turn-1', session_id: 'sess-new' },
+        });
+      }
+      if (url.includes('/api/v1/events')) {
+        const parsed = new URL(url);
+        expect(parsed.searchParams.get('session_id')).toBe('sess-new');
+        expect(parsed.searchParams.get('replay')).toBe('all');
+        return sse(
+          'event: ready\ndata: {"mode":"live"}\n\n' +
+            'id: d:sess-new:2\nevent: message.done\ndata: {"turn_id":"turn-1","text":"hello from gateway"}\n\n' +
+            'event: turn.end\ndata: {"turn_id":"turn-1","status":"ok"}\n\n',
+        );
+      }
+      throw new Error(`unexpected URL ${url}`);
+    };
+
+    await expect(
+      run(['chat', 'hello'], {
+        ...io,
+        env: { MARVIS_CONFIG: configPath, MARVIS_GATEWAY_URL: 'http://gw' },
+        fetchImpl,
+        reconnectDelayMs: 0,
+      }),
+    ).resolves.toBe(0);
+
+    expect(out.join('\n')).toContain('hello from gateway');
+    expect(seen[0]).toBe('http://gw/api/v1/rpc');
+    expect(seen[1]).toContain('http://gw/api/v1/events');
+  });
+
+  it('lists sessions as a table and history as role blocks', async () => {
+    const configPath = tempConfig();
+    const { io, out } = collect();
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { method: string };
+      if (body.method === 'session.list') {
+        return json({
+          jsonrpc: '2.0',
+          id: 'id',
+          result: {
+            sessions: [
+              {
+                id: 'sess-1',
+                title: 'First session',
+                status: 'active',
+                last_event_at: '2026-01-01T00:00:00.000Z',
+              },
             ],
-          ]),
-        ),
-      () =>
-        new Response(
-          sse([
-            ['session', { sessionId: 'sess-1' }],
-            ['done', { finalResponse: 'recovered' }],
-          ]),
-          { status: 200 },
-        ),
-    ]);
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+          },
+        });
+      }
+      if (body.method === 'session.history') {
+        return json({
+          jsonrpc: '2.0',
+          id: 'id',
+          result: {
+            session_id: 'sess-1',
+            messages: [
+              { role: 'user', text: 'hello' },
+              { role: 'assistant', text: 'hi' },
+            ],
+            last_seq: 2,
+          },
+        });
+      }
+      throw new Error('unexpected method');
+    };
+    const deps = {
+      ...io,
+      env: { MARVIS_CONFIG: configPath, MARVIS_GATEWAY_URL: 'http://gw' },
+      fetchImpl,
+    };
 
-    const code = await streamChat(chatOptions(), 'http://gw', fetchImpl);
+    await expect(run(['sessions'], deps)).resolves.toBe(0);
+    expect(out.join('\n')).toContain('sess-1');
+    expect(out.join('\n')).toContain('First session');
 
-    expect(code).toBe(0);
-    expect(bodies).toHaveLength(2);
-    expect(bodies[0]?.clientMsgId).toBe('cm-1');
-    expect(bodies[1]?.clientMsgId).toBe('cm-1');
-    expect(bodies[1]?.sessionId).toBe('sess-1');
-    expect(log).toHaveBeenCalledWith('\nrecovered');
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('reconnecting'));
-
-    log.mockRestore();
-    error.mockRestore();
-  });
-
-  it('keeps a terminal frame that arrived before the socket dropped', async () => {
-    const { fetchImpl, bodies } = recordingFetch([
-      () =>
-        interruptedBody(
-          sse([
-            ['session', { sessionId: 'sess-1' }],
-            ['done', { finalResponse: 'complete' }],
-          ]),
-        ),
-    ]);
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-
-    const code = await streamChat(chatOptions(), 'http://gw', fetchImpl);
-
-    expect(code).toBe(0);
-    expect(bodies).toHaveLength(1);
-    expect(log).toHaveBeenCalledWith('\ncomplete');
-
-    log.mockRestore();
-  });
-
-  it('gives up after the retry budget when every stream drops', async () => {
-    const { fetchImpl, bodies } = recordingFetch([
-      () => interruptedBody(sse([['session', { sessionId: 'sess-1' }]])),
-    ]);
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    const code = await streamChat(chatOptions(), 'http://gw', fetchImpl);
-
-    expect(code).toBe(1);
-    expect(bodies).toHaveLength(3);
-    expect(error).toHaveBeenCalledWith('stream ended without a final result');
-
-    log.mockRestore();
-    error.mockRestore();
-  });
-
-  it('does not retry when the turn never started', async () => {
-    const { fetchImpl, bodies } = recordingFetch([() => interruptedBody(': hello\n\n')]);
-
-    await expect(streamChat(chatOptions(), 'http://gw', fetchImpl)).rejects.toThrow(
-      'socket hang up',
-    );
-    expect(bodies).toHaveLength(1);
+    out.length = 0;
+    await expect(run(['history', 'sess-1'], deps)).resolves.toBe(0);
+    expect(out.join('\n')).toContain('[user]\nhello');
+    expect(out.join('\n')).toContain('[assistant]\nhi');
   });
 });

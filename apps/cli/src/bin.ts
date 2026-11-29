@@ -1,385 +1,463 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { type ChatClient, type ChatIo, type ChatOptions, parseChatArgs, runChat } from './chat.js';
+import { type FetchLike, GatewayClient } from './client.js';
+import {
+  reportCliError,
+  runCancel,
+  runConfig,
+  runHealth,
+  runHistory,
+  runLogin,
+  runLogout,
+  runSessions,
+  type SessionsOptions,
+} from './commands.js';
+import {
+  DEFAULT_GATEWAY_URL,
+  loadConfig,
+  resolveConfigPath,
+  resolveEffectiveConfig,
+} from './config.js';
 import { formatReplaySummary, replaySession } from './replay.js';
+import { promptPassword } from './secret.js';
 
-const DEFAULT_GATEWAY = 'http://127.0.0.1:8787';
-
-async function readJson(res: Response): Promise<unknown> {
-  if (!res.ok) {
-    throw new Error(`gateway ${res.status}: ${await res.text()}`);
-  }
-  return res.json();
+export interface RunDeps {
+  readonly out?: (text: string) => void;
+  readonly err?: (text: string) => void;
+  readonly fetchImpl?: FetchLike;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly readPassword?: (label?: string) => Promise<string>;
+  readonly signal?: AbortSignal;
+  readonly reconnectDelayMs?: number;
 }
 
-type SseFrame = {
-  event: string;
-  data: unknown;
-};
-
-type StreamOutcome =
-  | { kind: 'done'; finalResponse: string }
-  | { kind: 'error'; message: string }
-  | { kind: 'budget'; message: string };
-
-export type ChatOptions = {
-  readonly text: string;
-  readonly sessionId?: string;
-  readonly extraBudget?: {
-    readonly steps?: number;
-    readonly minutes?: number;
-    readonly tokens?: number;
-  };
-  /** Stable across retries so the gateway attaches instead of running twice. */
-  readonly clientMsgId?: string;
-};
-
-type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
-
-/** One initial attempt plus two reconnects. */
-const MAX_STREAM_ATTEMPTS = 3;
-
-function parseFrame(frame: string): SseFrame | null {
-  let event = 'message';
-  const data: string[] = [];
-
-  for (const line of frame.split('\n')) {
-    if (line.startsWith('event:')) {
-      event = line.slice(6).trim();
-    } else if (line.startsWith('data:')) {
-      data.push(line.slice(5).trimStart());
-    }
-  }
-
-  if (data.length === 0) {
-    return null;
-  }
-
-  const raw = data.join('\n');
-  try {
-    return { event, data: JSON.parse(raw) };
-  } catch {
-    return { event, data: raw };
-  }
+export interface GlobalOptions {
+  readonly url?: string;
+  readonly configPath?: string;
 }
 
-export function handleFrame(frame: SseFrame): StreamOutcome | null {
-  if (frame.event === 'session') {
-    const sessionId = (frame.data as { sessionId?: unknown }).sessionId;
-    if (typeof sessionId === 'string') {
-      console.log(`session ${sessionId}`);
-    }
-    return null;
-  }
-
-  if (frame.event === 'notification') {
-    const notification = frame.data as {
-      method?: unknown;
-      params?: { event?: { type?: unknown } };
-    };
-    const type = notification.params?.event?.type;
-    const label =
-      typeof type === 'string'
-        ? type
-        : typeof notification.method === 'string'
-          ? notification.method
-          : 'notification';
-    console.log(`[${label}]`);
-    return null;
-  }
-
-  if (frame.event === 'budget.warning') {
-    const warning = frame.data as { budget?: unknown; used?: unknown; limit?: unknown };
-    const percent =
-      typeof warning.used === 'number' && typeof warning.limit === 'number' && warning.limit > 0
-        ? Math.round((warning.used / warning.limit) * 100)
-        : '?';
-    console.error(
-      `budget warning: ${String(warning.budget)} ${warning.used}/${warning.limit} (${percent}%)`,
-    );
-    return null;
-  }
-
-  if (frame.event === 'budget.exceeded') {
-    const hint = (frame.data as { hint?: unknown }).hint;
-    return {
-      kind: 'budget',
-      message: typeof hint === 'string' ? hint : 'budget exceeded',
-    };
-  }
-
-  if (frame.event === 'done') {
-    const finalResponse = (frame.data as { finalResponse?: unknown }).finalResponse;
-    return {
-      kind: 'done',
-      finalResponse: typeof finalResponse === 'string' ? finalResponse : '',
-    };
-  }
-
-  if (frame.event === 'error') {
-    const data = frame.data as { error?: unknown; message?: unknown; hint?: unknown };
-    if (data.error === 'budget_exceeded') {
-      return {
-        kind: 'budget',
-        message: typeof data.hint === 'string' ? data.hint : 'budget exceeded',
-      };
-    }
-    const message = data.message;
-    return { kind: 'error', message: typeof message === 'string' ? message : 'harness error' };
-  }
-
-  return null;
+interface ParsedGlobal {
+  readonly options: GlobalOptions;
+  readonly args: string[];
+  /** True when `--` ended option parsing; later `-h` / `--help` are literals. */
+  readonly terminated: boolean;
 }
 
-export function parseChatArgs(args: readonly string[]): ChatOptions | string {
-  const parts: string[] = [];
-  const extra: { steps?: number; minutes?: number; tokens?: number } = {};
-  let sessionId: string | undefined;
-  let hasExtra = false;
+export function extractGlobalOptions(argv: readonly string[]): ParsedGlobal | string {
+  const args: string[] = [];
+  let url: string | undefined;
+  let configPath: string | undefined;
+  let terminated = false;
 
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
     if (arg === undefined) {
       continue;
     }
-    if (arg === '--session') {
-      const value = args[index + 1];
-      if (value === undefined || value.startsWith('--')) {
-        return 'missing value for --session';
+    if (arg === '--') {
+      terminated = true;
+      args.push(...argv.slice(index + 1));
+      break;
+    }
+    if (arg === '--url' || arg.startsWith('--url=')) {
+      const value = arg === '--url' ? argv[index + 1] : arg.slice('--url='.length);
+      if (
+        value === undefined ||
+        value.length === 0 ||
+        (arg === '--url' && value.startsWith('--'))
+      ) {
+        return 'missing value for --url';
       }
-      sessionId = value;
-      index += 1;
+      url = value;
+      if (arg === '--url') {
+        index += 1;
+      }
       continue;
     }
-    if (arg === '--extra-steps' || arg === '--extra-minutes' || arg === '--extra-tokens') {
-      const value = args[index + 1];
-      const amount = Number(value);
-      if (value === undefined || !Number.isSafeInteger(amount) || amount < 1) {
-        return `invalid value for ${arg}: expected a positive integer`;
+    if (arg === '--config' || arg.startsWith('--config=')) {
+      const value = arg === '--config' ? argv[index + 1] : arg.slice('--config='.length);
+      if (
+        value === undefined ||
+        value.length === 0 ||
+        (arg === '--config' && value.startsWith('--'))
+      ) {
+        return 'missing value for --config';
       }
-      extra[arg.slice('--extra-'.length) as 'steps' | 'minutes' | 'tokens'] = amount;
-      hasExtra = true;
-      index += 1;
+      configPath = value;
+      if (arg === '--config') {
+        index += 1;
+      }
       continue;
     }
-    if (arg.startsWith('--')) {
-      return `unknown option: ${arg}`;
-    }
-    parts.push(arg);
-  }
-
-  const text = parts.join(' ').trim();
-  if (text.length === 0) {
-    return 'usage: marvis chat [--session <id>] [--extra-steps <n>] [--extra-minutes <n>] [--extra-tokens <n>] <text>';
+    args.push(arg);
   }
 
   return {
-    text,
-    ...(sessionId !== undefined ? { sessionId } : {}),
-    ...(hasExtra ? { extraBudget: extra } : {}),
+    options: {
+      ...(url === undefined ? {} : { url }),
+      ...(configPath === undefined ? {} : { configPath }),
+    },
+    args,
+    terminated,
   };
 }
 
-type StreamAttempt = {
-  readonly outcome: StreamOutcome | null;
-  readonly sawSession: boolean;
-  readonly sessionId: string | null;
-};
-
-/**
- * Run a chat turn, reconnecting after a transport failure once the turn is known
- * to have started. Retries reuse `clientMsgId`, so the gateway attaches to the
- * in-flight turn rather than starting a second one.
- */
-export async function streamChat(
-  options: ChatOptions,
-  baseUrl: string,
-  fetchImpl: FetchLike = fetch,
-): Promise<number> {
-  const clientMsgId = options.clientMsgId ?? crypto.randomUUID();
-  let sessionId = options.sessionId;
-
-  for (let attempt = 1; attempt <= MAX_STREAM_ATTEMPTS; attempt += 1) {
-    const result = await streamOnce(options, baseUrl, clientMsgId, sessionId, fetchImpl);
-    if (result.sessionId !== null) {
-      sessionId = result.sessionId;
-    }
-    if (result.outcome !== null) {
-      return reportOutcome(result.outcome);
-    }
-    if (!result.sawSession) {
-      break;
-    }
-    if (attempt === MAX_STREAM_ATTEMPTS) {
-      break;
-    }
-    console.error(`stream interrupted; reconnecting (${attempt}/${MAX_STREAM_ATTEMPTS})...`);
-  }
-
-  console.error('stream ended without a final result');
-  return 1;
-}
-
-async function streamOnce(
-  options: ChatOptions,
-  baseUrl: string,
-  clientMsgId: string,
-  sessionId: string | undefined,
-  fetchImpl: FetchLike,
-): Promise<StreamAttempt> {
-  const body: Record<string, unknown> = { text: options.text, clientMsgId };
-  if (sessionId !== undefined) {
-    body.sessionId = sessionId;
-  }
-  if (options.extraBudget !== undefined) {
-    body.extraBudget = options.extraBudget;
-  }
-
-  const res = await fetchImpl(`${baseUrl}/api/v1/chat/stream`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok || !res.body) {
-    throw new Error(`gateway ${res.status}: ${await res.text()}`);
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let outcome: StreamOutcome | null = null;
-  let sawSession = false;
-  let connectedSessionId: string | null = null;
+export async function run(argv: string[], deps: RunDeps = {}): Promise<number> {
+  const io = {
+    out: deps.out ?? ((text: string) => console.log(text)),
+    err: deps.err ?? ((text: string) => console.error(text)),
+  };
+  const env = deps.env ?? process.env;
+  const fetchImpl = deps.fetchImpl ?? fetch;
 
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-
-      buffer += decoder.decode(value, { stream: true }).replaceAll('\r\n', '\n');
-      let boundary = buffer.indexOf('\n\n');
-      while (boundary >= 0) {
-        const frame = parseFrame(buffer.slice(0, boundary));
-        buffer = buffer.slice(boundary + 2);
-        if (frame) {
-          if (frame.event === 'session') {
-            sawSession = true;
-            const id = (frame.data as { sessionId?: unknown }).sessionId;
-            if (typeof id === 'string') {
-              connectedSessionId = id;
-            }
-          }
-          outcome = handleFrame(frame) ?? outcome;
-        }
-        boundary = buffer.indexOf('\n\n');
-      }
-    }
+    return await dispatch(argv, deps, io, env, fetchImpl);
   } catch (error) {
-    if (!sawSession) {
-      throw error;
-    }
-    // A terminal frame already seen is final even if the socket dies right after it;
-    // only a drop mid-turn is worth another attach.
-    return { outcome, sawSession, sessionId: connectedSessionId };
+    return reportCliError(error, io);
   }
-
-  return { outcome, sawSession, sessionId: connectedSessionId };
 }
 
-function reportOutcome(outcome: StreamOutcome): number {
-  if (outcome.kind === 'budget') {
-    console.error(outcome.message);
-    return 3;
-  }
-  if (outcome.kind === 'error') {
-    console.error(outcome.message);
-    return 1;
-  }
-  console.log(`\n${outcome.finalResponse}`);
-  return 0;
-}
-
-function usage(): string {
-  return `marvis — CLI for Marvis PA
-
-usage:
-  marvis health
-  marvis echo <text>
-  marvis chat [--session <id>] [--extra-steps <n>] [--extra-minutes <n>] [--extra-tokens <n>] <text>
-  marvis replay <session.jsonl>
-
-exit codes:
-  0  ok
-  1  error
-  2  bad usage
-  3  budget exceeded
-
-env:
-  MARVIS_GATEWAY_URL  gateway base URL (default ${DEFAULT_GATEWAY})`;
-}
-
-export async function run(
+async function dispatch(
   argv: string[],
-  baseUrl = process.env.MARVIS_GATEWAY_URL ?? DEFAULT_GATEWAY,
-) {
-  const [command, ...rest] = argv;
+  deps: RunDeps,
+  io: { out(text: string): void; err(text: string): void },
+  env: NodeJS.ProcessEnv,
+  fetchImpl: FetchLike,
+): Promise<number> {
+  const parsed = extractGlobalOptions(argv);
+  if (typeof parsed === 'string') {
+    io.err(parsed);
+    return 2;
+  }
+  const [command, ...rest] = parsed.args;
 
-  if (!command || command === 'help' || command === '--help') {
-    console.log(usage());
+  if (command === undefined || command === 'help' || command === '--help' || command === '-h') {
+    io.out(usage());
+    return 0;
+  }
+
+  if (!parsed.terminated && hasHelp(rest)) {
+    io.out(commandUsage(command));
     return 0;
   }
 
   if (command === 'replay') {
     const file = rest[0];
-    if (!file) {
-      console.error('usage: marvis replay <session.jsonl>');
+    if (file === undefined || rest.length > 1) {
+      io.err('usage: marvis replay <session.jsonl>');
       return 2;
     }
-    console.log(formatReplaySummary(replaySession(await readFile(file, 'utf8'))));
+    const text = await readFile(file, 'utf8');
+    io.out(formatReplaySummary(replaySession(text)));
     return 0;
   }
 
-  if (command === 'health') {
-    console.log(JSON.stringify(await readJson(await fetch(`${baseUrl}/api/v1/health`)), null, 2));
-    return 0;
-  }
+  const configPath = parsed.options.configPath ?? resolveConfigPath(env);
+  const stored = await loadConfig(configPath);
+  const effective = resolveEffectiveConfig(stored, configPath, {
+    ...(parsed.options.url === undefined ? {} : { url: parsed.options.url }),
+    env,
+  });
+  const client = new GatewayClient({
+    baseUrl: effective.url,
+    ...(effective.token === undefined ? {} : { token: effective.token }),
+    fetchImpl,
+  });
 
-  if (command === 'echo') {
-    const body = JSON.stringify({
-      id: crypto.randomUUID(),
-      method: 'echo',
-      params: { text: rest.join(' ') },
-    });
-    const res = await fetch(`${baseUrl}/api/v1/rpc`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body,
-    });
-    console.log(JSON.stringify(await readJson(res), null, 2));
-    return 0;
-  }
-
-  if (command === 'chat') {
-    const parsed = parseChatArgs(rest);
-    if (typeof parsed === 'string') {
-      console.error(parsed);
-      return 2;
+  switch (command) {
+    case 'login': {
+      if (rest.length > 0) {
+        io.err('usage: marvis login');
+        return 2;
+      }
+      const password = env.MARVIS_PASSWORD;
+      return runLogin(
+        {
+          url: effective.url,
+          configPath,
+          readPassword: deps.readPassword ?? promptPassword,
+          ...(password === undefined ? {} : { password }),
+          fetchImpl,
+        },
+        io,
+      );
     }
-    return streamChat(parsed, baseUrl);
+    case 'logout': {
+      if (rest.length > 0) {
+        io.err('usage: marvis logout');
+        return 2;
+      }
+      return runLogout(configPath, io);
+    }
+    case 'config': {
+      const json = parseJsonOnly(rest);
+      if (json === null) {
+        io.err('usage: marvis config [--json]');
+        return 2;
+      }
+      return runConfig(effective, io, json);
+    }
+    case 'sessions': {
+      const options = parseSessionsArgs(rest);
+      if (typeof options === 'string') {
+        io.err(options);
+        return 2;
+      }
+      return runSessions(client, options, io);
+    }
+    case 'history': {
+      const parsedHistory = parseHistoryArgs(rest);
+      if (typeof parsedHistory === 'string') {
+        io.err(parsedHistory);
+        return 2;
+      }
+      return runHistory(client, parsedHistory.sessionId, parsedHistory, io);
+    }
+    case 'cancel': {
+      if (rest.length !== 1 || rest[0] === undefined) {
+        io.err('usage: marvis cancel <turn_id>');
+        return 2;
+      }
+      return runCancel(client, rest[0], io);
+    }
+    case 'health': {
+      if (rest.length > 0) {
+        io.err('usage: marvis health');
+        return 2;
+      }
+      return runHealth(client, io);
+    }
+    case 'chat': {
+      const options = parseChatArgs(rest);
+      if (typeof options === 'string') {
+        io.err(options);
+        return 2;
+      }
+      return await chatWithInterrupt(client, options, deps, io);
+    }
+    default:
+      io.err(`unknown command: ${command}`);
+      io.err(usage());
+      return 2;
+  }
+}
+
+async function chatWithInterrupt(
+  client: ChatClient,
+  options: ChatOptions,
+  deps: RunDeps,
+  io: { out(text: string): void; err(text: string): void },
+): Promise<number> {
+  let controller: AbortController | undefined;
+  let signal = deps.signal;
+  if (signal === undefined) {
+    controller = new AbortController();
+    signal = controller.signal;
   }
 
-  console.error(`unknown command: ${command}`);
-  console.error(usage());
-  return 2;
+  const onSigint = () => {
+    if (controller === undefined) {
+      return;
+    }
+    if (controller.signal.aborted) {
+      process.exit(130);
+    }
+    controller.abort();
+  };
+  if (controller !== undefined) {
+    process.on('SIGINT', onSigint);
+  }
+
+  const chatIo: ChatIo = {
+    out: io.out,
+    err: io.err,
+    signal,
+    ...(deps.reconnectDelayMs === undefined ? {} : { reconnectDelayMs: deps.reconnectDelayMs }),
+  };
+
+  try {
+    return await runChat(client, options, chatIo);
+  } finally {
+    if (controller !== undefined) {
+      process.removeListener('SIGINT', onSigint);
+    }
+  }
+}
+
+function parseSessionsArgs(args: readonly string[]): SessionsOptions | string {
+  let status: 'active' | 'archived' | undefined;
+  let limit: number | undefined;
+  let json = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg === '--status') {
+      const value = args[index + 1];
+      if (value !== 'active' && value !== 'archived') {
+        return 'invalid value for --status: expected active or archived';
+      }
+      status = value;
+      index += 1;
+      continue;
+    }
+    if (arg === '--limit') {
+      const value = Number(args[index + 1]);
+      if (!Number.isSafeInteger(value) || value < 1 || value > 500) {
+        return 'invalid value for --limit: expected an integer between 1 and 500';
+      }
+      limit = value;
+      index += 1;
+      continue;
+    }
+    return `unknown option: ${arg}`;
+  }
+
+  return {
+    ...(status === undefined ? {} : { status }),
+    ...(limit === undefined ? {} : { limit }),
+    ...(json ? { json: true } : {}),
+  };
+}
+
+function parseHistoryArgs(
+  args: readonly string[],
+): { readonly sessionId: string; readonly limit?: number; readonly json?: boolean } | string {
+  let sessionId: string | undefined;
+  let limit: number | undefined;
+  let json = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg === '--limit') {
+      const value = Number(args[index + 1]);
+      if (!Number.isSafeInteger(value) || value < 1 || value > 200) {
+        return 'invalid value for --limit: expected an integer between 1 and 200';
+      }
+      limit = value;
+      index += 1;
+      continue;
+    }
+    if (arg?.startsWith('--') === true) {
+      return `unknown option: ${arg}`;
+    }
+    if (sessionId !== undefined) {
+      return 'unexpected extra argument';
+    }
+    sessionId = arg;
+  }
+
+  if (sessionId === undefined || sessionId.length === 0) {
+    return 'usage: marvis history <session_id> [--limit <n>] [--json]';
+  }
+  return {
+    sessionId,
+    ...(limit === undefined ? {} : { limit }),
+    ...(json ? { json: true } : {}),
+  };
+}
+
+function parseJsonOnly(args: readonly string[]): boolean | null {
+  if (args.length === 0) {
+    return false;
+  }
+  if (args.length === 1 && args[0] === '--json') {
+    return true;
+  }
+  return null;
+}
+
+function hasHelp(args: readonly string[]): boolean {
+  return args.includes('--help') || args.includes('-h');
+}
+
+function commandUsage(command: string): string {
+  switch (command) {
+    case 'chat':
+      return 'usage: marvis chat [--session <id>] [--client-msg-id <id>] [--extra-steps <n>] [--extra-minutes <n>] [--extra-tokens <n>] <text>';
+    case 'sessions':
+      return 'usage: marvis sessions [--status active|archived] [--limit <n>] [--json]';
+    case 'history':
+      return 'usage: marvis history <session_id> [--limit <n>] [--json]';
+    case 'cancel':
+      return 'usage: marvis cancel <turn_id>';
+    case 'login':
+      return 'usage: marvis login';
+    case 'logout':
+      return 'usage: marvis logout';
+    case 'config':
+      return 'usage: marvis config [--json]';
+    case 'health':
+      return 'usage: marvis health';
+    case 'replay':
+      return 'usage: marvis replay <session.jsonl>';
+    default:
+      return usage();
+  }
+}
+
+export function usage(): string {
+  return `marvis — CLI for Marvis PA
+
+usage:
+  marvis [--url <url>] [--config <path>] <command> [options]
+
+commands:
+  login                      authenticate and save the CLI token
+  logout                     remove the saved token
+  config [--json]            show gateway URL and token status
+  chat [options] <text>      send one turn and render its events
+  sessions [options]         list sessions
+  history <session_id>       show a session transcript
+  cancel <turn_id>           request cancellation of a running turn
+  health                     gateway health
+  replay <session.jsonl>     summarize a dsh session log
+  help                       show this help
+
+chat options:
+  --session <id>             continue an existing session
+  --client-msg-id <id>       idempotency key (default: random)
+  --extra-steps <n>          raise this turn's step budget
+  --extra-minutes <n>        raise this turn's time budget
+  --extra-tokens <n>         raise this turn's token budget
+
+sessions options:
+  --status active|archived
+  --limit <n>                default 100, max 500
+  --json
+
+history options:
+  --limit <n>                default 50, max 200
+  --json
+
+exit codes:
+  0    ok
+  1    error
+  2    bad usage
+  3    budget exceeded
+  130  interrupted / cancelled
+
+env:
+  MARVIS_GATEWAY_URL         gateway base URL (default ${DEFAULT_GATEWAY_URL})
+  MARVIS_CONFIG              config file (default ~/.config/marvis/config.json)
+  MARVIS_PASSWORD            password for non-interactive login (never stored)`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   run(process.argv.slice(2))
-    .then((code) => process.exit(code))
-    .catch((err: unknown) => {
-      console.error(err instanceof Error ? err.message : err);
-      process.exit(1);
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error: unknown) => {
+      console.error(error instanceof Error ? error.message : error);
+      process.exitCode = 1;
     });
 }

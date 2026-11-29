@@ -1,5 +1,11 @@
 import { BudgetExtraError, type ExtraBudget } from './budget.js';
 import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
+import {
+  DEFAULT_HISTORY_LIMIT,
+  MAX_HISTORY_LIMIT,
+  type SessionHistory,
+  SessionLogNotFoundError,
+} from './session-history.js';
 import type {
   SessionListOptions,
   SessionRecord,
@@ -47,9 +53,15 @@ export const RPC_ERROR_CODES = {
   clientMsgInUse: 4091,
 } as const;
 
+export type SessionHistoryReader = (
+  sessionId: string,
+  limit: number,
+) => SessionHistory | Promise<SessionHistory>;
+
 export interface RpcDependencies {
   readonly sessions?: SessionRepository;
   readonly chat?: ChatService;
+  readonly history?: SessionHistoryReader;
 }
 
 type RpcBody = {
@@ -93,6 +105,8 @@ export async function handleRpc(
       return archiveSession(id, body.params, dependencies.sessions);
     case 'session.resume':
       return resumeSession(id, body.params, dependencies.sessions);
+    case 'session.history':
+      return sessionHistory(id, body.params, dependencies.history);
     case 'chat.send':
       return chatSend(id, body.params, dependencies.chat);
     case 'chat.cancel':
@@ -169,6 +183,37 @@ async function resumeSession(
   } catch (error) {
     console.warn(`session.resume failed: ${errorMessage(error)}`);
     return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session index unavailable');
+  }
+}
+
+async function sessionHistory(
+  id: JsonRpcId,
+  params: unknown,
+  history: SessionHistoryReader | undefined,
+): Promise<JsonRpcResponse> {
+  if (history === undefined) {
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session history unavailable');
+  }
+  const input = readHistoryParams(params);
+  if (input === null) {
+    return failure(id, RPC_ERROR_CODES.invalidParams, 'Invalid params');
+  }
+
+  try {
+    const result = await history(input.sessionId, input.limit);
+    return success(id, {
+      session_id: input.sessionId,
+      messages: result.messages,
+      last_seq: result.lastSeq,
+    });
+  } catch (error) {
+    if (error instanceof SessionLogNotFoundError) {
+      return failure(id, RPC_ERROR_CODES.sessionNotFound, 'Session not found', {
+        session_id: error.sessionId,
+      });
+    }
+    console.warn(`session.history failed: ${errorMessage(error)}`);
+    return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session history unavailable');
   }
 }
 
@@ -353,6 +398,30 @@ function readSessionIdParams(value: unknown): string | null {
     return null;
   }
   return isSafeSessionId(value.session_id) ? value.session_id : null;
+}
+
+function readHistoryParams(value: unknown): { sessionId: string; limit: number } | null {
+  const sessionId = readSessionIdParams(value);
+  if (sessionId === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const limit = value.limit;
+  if (limit !== undefined) {
+    if (
+      typeof limit !== 'number' ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_HISTORY_LIMIT
+    ) {
+      return null;
+    }
+    return { sessionId, limit };
+  }
+  return { sessionId, limit: DEFAULT_HISTORY_LIMIT };
 }
 
 function toApiSession(session: SessionRecord) {

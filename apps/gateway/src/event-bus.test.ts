@@ -65,6 +65,29 @@ describe('SessionEventBus', () => {
     expect(bus.subscribe('session-1', 'g:session-1:epoch1:1', () => {}).missed).toBe(true);
   });
 
+  it('replays the whole ring on a fresh connection when asked', () => {
+    const bus = new SessionEventBus(500, 'epoch1');
+    bus.publish('session-1', 'a', { n: 1 });
+    bus.publish('session-1', 'b', { n: 2 });
+
+    const subscription = bus.subscribe('session-1', undefined, () => {}, { replayAll: true });
+
+    expect(subscription.missed).toBe(false);
+    expect(subscription.replay.map((frame) => frame.data)).toEqual([{ n: 1 }, { n: 2 }]);
+    subscription.unsubscribe();
+  });
+
+  it('prefers Last-Event-ID over replayAll', () => {
+    const bus = new SessionEventBus(500, 'epoch1');
+    const first = bus.publish('session-1', 'a', { n: 1 });
+    bus.publish('session-1', 'b', { n: 2 });
+
+    const subscription = bus.subscribe('session-1', first.id, () => {}, { replayAll: true });
+
+    expect(subscription.replay.map((frame) => frame.data)).toEqual([{ n: 2 }]);
+    subscription.unsubscribe();
+  });
+
   it('stops delivering after unsubscribe', () => {
     const bus = new SessionEventBus();
     const frames: StreamFrame[] = [];

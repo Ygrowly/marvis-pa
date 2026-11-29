@@ -16,8 +16,9 @@ import { SessionEventBus } from './event-bus.js';
 import { type ChatHarness, createHarness, resolveDshHome } from './harness.js';
 import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
 import { FixedWindowRateLimiter } from './rate-limit.js';
-import { handleRpc } from './rpc.js';
+import { handleRpc, type SessionHistoryReader } from './rpc.js';
 import { RunGate } from './run-gate.js';
+import { readSessionHistory } from './session-history.js';
 import type { TurnEventIndexer } from './session-index.js';
 import type { SessionRepository } from './session-store.js';
 import { executeTurn, internalError } from './turn-executor.js';
@@ -44,17 +45,22 @@ type AppOptions = {
   events?: SessionEventBus;
   chat?: ChatService;
   cancelDir?: string;
+  dshHome?: string;
+  history?: SessionHistoryReader;
 };
 
 export function createApp(options: AppOptions = {}) {
+  const dshHome = options.dshHome ?? resolveDshHome();
   const harness = options.harness ?? createHarness();
-  const budget = options.budget ?? new BudgetLedger({ dshHome: resolveDshHome(), logger: console });
+  const budget = options.budget ?? new BudgetLedger({ dshHome, logger: console });
   const gate = options.gate ?? new RunGate();
   const turns = options.turns ?? new TurnRegistry();
   const sessions = options.sessions;
   const onTurnEvents = options.onTurnEvents;
   const auth = options.auth ?? createLocalAuthService();
   const events = options.events ?? new SessionEventBus();
+  const history =
+    options.history ?? ((sessionId, limit) => readSessionHistory(dshHome, sessionId, limit));
   const chat =
     options.chat ??
     new TurnRunner({
@@ -64,7 +70,7 @@ export function createApp(options: AppOptions = {}) {
       events,
       turns,
       onTurnEvents,
-      cancelDir: options.cancelDir ?? resolveCancelDir(resolveDshHome()),
+      cancelDir: options.cancelDir ?? resolveCancelDir(dshHome),
       ...(sessions === undefined
         ? {}
         : {
@@ -228,7 +234,7 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
-    return c.json(await handleRpc(body, { sessions, chat }));
+    return c.json(await handleRpc(body, { sessions, chat, history }));
   });
 
   app.post('/api/v1/chat', async (c) => {
@@ -424,6 +430,7 @@ export function createApp(options: AppOptions = {}) {
       return c.json({ error: 'invalid_request' }, 400);
     }
     const lastEventId = c.req.header('last-event-id');
+    const replayAll = c.req.query('replay') === 'all';
 
     c.header('Cache-Control', 'no-store');
     c.header('X-Accel-Buffering', 'no');
@@ -455,9 +462,14 @@ export function createApp(options: AppOptions = {}) {
         stream.onAbort(resolve);
       });
 
-      const subscription = events.subscribe(sessionId, lastEventId, (frame) => {
-        write(frame.event, frame.data, { id: frame.id });
-      });
+      const subscription = events.subscribe(
+        sessionId,
+        lastEventId,
+        (frame) => {
+          write(frame.event, frame.data, { id: frame.id });
+        },
+        { replayAll },
+      );
 
       write(
         'ready',

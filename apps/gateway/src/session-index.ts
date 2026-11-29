@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { SessionEventLike } from './budget.js';
 import { isSafeSessionId } from './ids.js';
 import type { SessionRepository } from './session-store.js';
+import { isUserAuthored, readMessageText } from './session-text.js';
 
 const SESSION_LOG_FILENAME = 'session.v4.jsonl';
 const MAX_TITLE_LENGTH = 200;
@@ -113,6 +114,54 @@ function upsertFromSummary(session: SessionLogSummary) {
     createdAt: session.createdAt,
     lastEventAt: session.lastEventAt,
   };
+}
+
+/**
+ * Locate one session log without scanning every session under each project.
+ * A missing sessions root means "not found"; other filesystem failures throw so
+ * the history RPC can report an unreadable store instead of a 404.
+ */
+export function findSessionLogFile(dshHome: string, sessionId: string): string | null {
+  if (!isSafeSessionId(sessionId)) {
+    return null;
+  }
+
+  const sessionsRoot = path.join(dshHome, 'sessions');
+  let projects: fs.Dirent[];
+  try {
+    projects = fs.readdirSync(sessionsRoot, { withFileTypes: true });
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) {
+      return null;
+    }
+    throw error;
+  }
+
+  for (const project of projects) {
+    if (!project.isDirectory()) {
+      continue;
+    }
+    const file = path.join(sessionsRoot, project.name, sessionId, SESSION_LOG_FILENAME);
+    if (isExistingFile(file)) {
+      return file;
+    }
+  }
+  return null;
+}
+
+function isExistingFile(file: string): boolean {
+  try {
+    return fs.statSync(file).isFile();
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 }
 
 function listSessionLogFiles(sessionsRoot: string): { files: string[]; skipped: number } {
@@ -230,7 +279,11 @@ function summarizeEvents(
         }
       }
     }
-    if (event.type === 'user/message' && firstUserText === undefined) {
+    if (
+      event.type === 'user/message' &&
+      firstUserText === undefined &&
+      isUserAuthored(event.data)
+    ) {
       const candidate = readMessageText(event.data);
       if (candidate !== null) {
         firstUserText = normalizeTitle(candidate);
@@ -255,32 +308,6 @@ function readString(value: unknown, key: string): string | null {
   }
   const raw = (value as Record<string, unknown>)[key];
   return typeof raw === 'string' ? raw : null;
-}
-
-function readMessageText(value: unknown): string | null {
-  if (typeof value !== 'object' || value === null) {
-    return null;
-  }
-  const data = value as Record<string, unknown>;
-  const nested =
-    typeof data.message === 'object' && data.message !== null
-      ? (data.message as Record<string, unknown>).content
-      : undefined;
-  const content = Array.isArray(data.content) ? data.content : nested;
-  if (!Array.isArray(content)) {
-    return null;
-  }
-
-  for (const block of content) {
-    if (typeof block !== 'object' || block === null) {
-      continue;
-    }
-    const record = block as Record<string, unknown>;
-    if (record.type === 'text' && typeof record.text === 'string' && record.text.trim()) {
-      return record.text;
-    }
-  }
-  return null;
 }
 
 function normalizeTitle(value: string): string | undefined {

@@ -15,6 +15,14 @@ export interface BusSubscription {
   unsubscribe(): void;
 }
 
+export interface SubscribeOptions {
+  /**
+   * Replay the whole ring when no `Last-Event-ID` is supplied. Used by clients
+   * that call `chat.send` before they know the session id and connect after.
+   */
+  readonly replayAll?: boolean;
+}
+
 /**
  * Per-session in-memory fan-out for `/api/v1/events`.
  *
@@ -58,6 +66,7 @@ export class SessionEventBus {
     sessionId: string,
     lastEventId: string | undefined,
     listener: (frame: StreamFrame) => void,
+    options: SubscribeOptions = {},
   ): BusSubscription {
     let replay: StreamFrame[] = [];
     let missed = false;
@@ -70,6 +79,8 @@ export class SessionEventBus {
       } else {
         replay = buffer.slice(index + 1);
       }
+    } else if (options.replayAll === true) {
+      replay = [...(this.buffers.get(sessionId) ?? [])];
     }
 
     let set = this.listeners.get(sessionId);

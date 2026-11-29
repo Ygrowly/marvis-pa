@@ -324,6 +324,36 @@ describe('gateway app', () => {
     }
   });
 
+  it('serves session.history over JSON-RPC', async () => {
+    const res = await createApp({
+      budget: fakeBudget(),
+      history: () => ({
+        messages: [{ role: 'user', text: 'hello', seq: 2, time: 1_002 }],
+        lastSeq: 4,
+      }),
+    }).request('/api/v1/rpc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'req-history',
+        method: 'session.history',
+        params: { session_id: 'session-1' },
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      jsonrpc: '2.0',
+      id: 'req-history',
+      result: {
+        session_id: 'session-1',
+        messages: [{ role: 'user', text: 'hello', seq: 2, time: 1_002 }],
+        last_seq: 4,
+      },
+    });
+  });
+
   it('returns a JSON-RPC invalid-request error for a missing method', async () => {
     const res = await createApp({ budget: fakeBudget() }).request('/api/v1/rpc', {
       method: 'POST',
@@ -1115,6 +1145,29 @@ describe('events endpoint', () => {
     await reader?.cancel();
 
     expect(text).toContain('event: ready');
+    expect(text).toContain('"mode":"replay"');
+    expect(text).toContain('event: turn.start');
+    expect(text).toContain(target.id);
+  });
+
+  it('replays the whole ring on replay=all for send-then-connect clients', async () => {
+    const events = new SessionEventBus();
+    const target = events.publish('sess-test', 'turn.start', { turn_id: 'turn-1' });
+
+    const app = createApp({ harness: fakeHarness(), budget: fakeBudget(), events });
+    const res = await app.request('/api/v1/events?session_id=sess-test&replay=all');
+
+    expect(res.status).toBe(200);
+    const reader = res.body?.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (!text.includes('event: turn.start')) {
+      const chunk = await reader?.read();
+      if (chunk === undefined || chunk.done) break;
+      text += decoder.decode(chunk.value);
+    }
+    await reader?.cancel();
+
     expect(text).toContain('"mode":"replay"');
     expect(text).toContain('event: turn.start');
     expect(text).toContain(target.id);

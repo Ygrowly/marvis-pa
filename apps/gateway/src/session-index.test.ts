@@ -144,6 +144,27 @@ describe('session index', () => {
     });
   });
 
+  it('skips injected runtime context for the title fallback', async () => {
+    const { repo, dshHome } = createFixture();
+    writeLog(dshHome, 'project-a', 's1', [
+      sessionEvent('s1', 1_000),
+      {
+        type: 'user/message',
+        seq: 1,
+        time: 1_100,
+        data: {
+          role: 'user',
+          source: { kind: 'runtime-context', form: 'snapshot' },
+          content: [{ type: 'text', text: 'Current working directory: X' }],
+        },
+      },
+      userEvent('real prompt', 1_200),
+    ]);
+
+    await reconcileSessionIndex(repo, dshHome);
+    await expect(repo.getSession('s1')).resolves.toMatchObject({ title: 'real prompt' });
+  });
+
   it('updates the index from one turn without reading the log tree', async () => {
     const { repo } = createFixture();
     await indexTurnEvents(repo, 's1', [

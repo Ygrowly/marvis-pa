@@ -254,12 +254,16 @@ export class TurnRunner implements ChatService {
       }
 
       if (prepared.warning !== null) {
-        events.publish(session.id, 'budget.warning', prepared.warning);
+        events.publish(session.id, 'budget.warning', {
+          ...prepared.warning,
+          turn_id: entry.turnId,
+        });
       }
 
       warnings = new TurnWarnings(
         { maxSteps: prepared.directive.maxSteps, maxTurnMs: prepared.directive.maxTurnMs },
-        (warning) => events.publish(session.id, 'budget.warning', warning),
+        (warning) =>
+          events.publish(session.id, 'budget.warning', { ...warning, turn_id: entry.turnId }),
         this.now,
       );
       warnings.start();
@@ -324,7 +328,10 @@ export class TurnRunner implements ChatService {
   ): void {
     const { outcome, result } = execution;
     if (outcome.status === 429) {
-      this.options.events.publish(entry.sessionId, 'budget.exceeded', outcome.body);
+      this.options.events.publish(entry.sessionId, 'budget.exceeded', {
+        ...outcome.body,
+        turn_id: entry.turnId,
+      });
       this.publishTurnEnd(entry, 'budget', {
         budget: outcome.body.budget,
         finish_reason: result?.finishReason ?? null,

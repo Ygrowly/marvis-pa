@@ -1,7 +1,7 @@
 # budget-guard · 预算守卫
 
 > M0 第一个自研 dsh 插件。边界、口径、状态机、配置与验收。
-> 状态：v0.13（2026-11-28，review 修复：用户取消对齐 dsh stop，去掉 `keepInbox`）。
+> 状态：v0.15（2026-11-29，明确 `turn_id` 适用范围：`/api/v1/events`；legacy `/chat/stream` 保持旧形状）。
 
 ## 1. 边界
 
@@ -179,8 +179,11 @@ budget-guard: turn/start 时起 250ms 轮询
 
 **对外事件（gateway -> CLI/Web）**
 
-- `budget.warning`：`{ budget, used, limit, ratio, resetsAt? }`；不停止，同一 turn 同一预算最多一次，每日 token 每天最多一次。
-- `budget.exceeded`：`{ budget, used, limit, resetsAt?, hint, detail? }`；SSE 展示用；同一轮同时以错误码 `budget_exceeded` 返回。
+`/api/v1/events` 的预算帧（M1 起的 CLI/Web）：
+
+- `budget.warning`：`{ turn_id, budget, used, limit, ratio, resetsAt? }`；不停止，同一 turn 同一预算最多一次，每日 token 每天最多一次。
+- `budget.exceeded`：`{ turn_id, budget, used, limit, resetsAt?, hint, detail? }`；SSE 展示用；同一轮同时以错误码 `budget_exceeded` 返回。
+- M0 legacy `/api/v1/chat/stream` 的预算帧不带 `turn_id`（旧路由，迁移完成后删除）；新客户端只走 `/api/v1/events`。
 - 同一 turn 既有 `budget:*` 停止又有 attempt 失败时，先判预算：返回 429 `budget_exceeded`，失败原因放 `detail`，不报 502 `harness_error`。预算停止是本地策略结论，不能因为停止动作伴随的 provider 错误而改变。
 - `used` / `limit` 对时间用毫秒，对步数 / token 用个数；`resetsAt` 只在每日 token 上出现。
 - 实现（2026-11-27）：每日 token 预警在 `prepare` 后立即发（SSE 首条 `budget.warning`；非流式成功响应带 `warning` 字段）；step / time 预警在 turn 内由 gateway 观察 `step/start` 与 80% 墙钟定时器发出；都不停止。预警去重状态只在 gateway 内存，重启后可能重复一次。
@@ -330,8 +333,8 @@ pending key ──┘
 - **dsh runtime**：提供 `agent/pre-step`、`session/event`、`sessionProjections`（`contextPressure` 投影）；插件不改内核。
   - `dsh-llm-retry`：重试在同一 step 内产生多个 attempt；step 预算不增加，token 预算计入每次 attempt；`agent.cancel` 会中止 backoff / 重试。
   - `dsh-compaction-basic`：摘要调用计入日账本（`compaction/summary` 事件的 `usage`）；budget-guard 的 `agent/pre-step` 用 `prepend` 排在压缩之前，避免接近上限时先发生一次压缩调用。
-- **cli**：解析 `--session` / `--extra-*`，交给 gateway（接口形状见 [`gateway.md`](gateway.md) §3）；显示 `budget.warning` / `budget.exceeded`；不自己算预算。
-  - `budget_exceeded` 退出码 3；其它错误 1；成功 0。
+- **cli**：`chat` 解析 `--session` / `--extra-*` 后走 `chat.send`；从 SSE 显示 `budget.warning` / `budget.exceeded`，按 `turn_id` 过滤旧轮；不自己算预算。
+  - `budget_exceeded` 退出码 3；取消 / Ctrl-C 130；其它错误 1；成功 0。
   - gateway error 带 `code` / `budget` / `hint`，CLI 不解析自然语言。
 - **eval**：预算停止事件可作为 trace / badcase 数据；不修改预算策略。
 - **记忆 / coach**：不感知预算实现，只在被停止时收到明确的用户提示。
@@ -390,6 +393,8 @@ pending key ──┘
 
 ## 8. 变更记录
 
+- 2026-11-29：v0.15，明确 `budget.warning` / `budget.exceeded` 的 `turn_id` 只承诺用于 `/api/v1/events`；M0 legacy `/api/v1/chat/stream` 预算帧保持旧形状，迁移完成后删除。
+- 2026-11-29：v0.14，SSE `budget.warning` / `budget.exceeded` 补 `turn_id`；CLI 迁移到 `chat.send` + `/api/v1/events` 后按它过滤 ring 重放的旧轮事件。
 - 2026-11-28：v0.13，用户取消对齐 dsh 自带 stop：`agent.cancel({kind:'user'})` 清空该 turn 的排队消息（去掉 `keepInbox`）；`turn/end` 映射表与 gateway SSE 状态对齐。
 - 2026-11-27：v0.12，用户取消端到端验证（真实 provider）：mid-turn `chat.cancel` → `turn.end` = `aborted/user` → SSE `cancelled`；排队取消仍为单测覆盖。
 - 2026-11-27：v0.11，用户取消：cancel directive（`cancelDir` 配置）纳入插件；250ms 轮询 + pre-step 检查，`agent.cancel({kind:'user'})`；budget directive 增可选 `turnId` 防上一轮取消误杀下一轮。
