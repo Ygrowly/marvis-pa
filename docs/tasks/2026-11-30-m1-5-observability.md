@@ -95,10 +95,14 @@ GET /api/v1/usage?days=0 → 400 {"error":"invalid_request"}
 # redact 回归（单测）
 根级与 1–4 层嵌套的 password / token / authorization / cookie → [redacted]；
 err.config.headers.authorization 与 err.request 不输出；stack / message 保留。
+
+# CI（PR #2）
+push run 46374910161：verify pass 32s / docker pass 1m30s
+PR run 46374950909：verify pass 26s / docker pass 1m26s
 ```
 
 NOT RUN：
-- Docker 镜像内复验（CI `docker` job 会跑 build；容器内 `/api/v1/usage` 未单独跑）。
+- Docker 镜像内 `/api/v1/usage` 复验（CI 只 build 镜像，未起容器打该接口）。
 - 浏览器 UI 用量页（本轮不做）。
 - cost 计算（无价格源，按决策恒 NULL）。
 
