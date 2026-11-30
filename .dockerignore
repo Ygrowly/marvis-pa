@@ -1,0 +1,17 @@
+.git
+.github
+.agents
+.claude
+.env
+.env.*
+data
+docs
+node_modules
+**/node_modules
+apps/web/dist
+coverage
+scripts
+*.log
+**/*.test.ts
+**/*.test.tsx
+vitest.config.ts

@@ -194,6 +194,7 @@ Web 证据：截图（登录后 / 回复后 / 刷新后）+ Network 里 `/api/v1
 | 502 `harness_error` | `OPENCODE_API_KEY` / provider 配置 | 设 key；看 gateway 日志里的 env 名 |
 | `no adapter registered for provider "opencode-go"` | `DSH_HOME` 是否是新的空目录 | 新目录缺少 `profiles/sdk-minimal/cordis.patch.yml`；按「隔离测试数据」复制 `data/dsh/profiles`，或改用默认 `DSH_HOME` |
 | 401 `unauthorized` | CLI token / Web Cookie | `pnpm cli login`；密码模式重新登录 |
+| 密码登录 401 `invalid password`（密码确定正确） | 哈希生成方式 / `.env` 写法 | compose 的 `env_file` 里 `AUTH_PASSWORD_HASH` 必须单引号包住，否则 `$salt` / `$hash` 被 Compose 插值成空串；PowerShell 5.1 管道输入带 BOM，`hash-password.ts` 已剥离 |
 | 403 `forbidden_origin` | 请求 Origin 不是 loopback | 用 `127.0.0.1` / `localhost`；不要用 LAN IP |
 | 403 `csrf_required` | Cookie 模式 POST 缺 `x-marvis-csrf: 1` | Web 客户端会自动带；手写 curl 时补 |
 | JSON-RPC `4090` `session_busy`（HTTP 200） | 同一会话已有 turn 在跑 | 等 `turn.end` 或取消 |

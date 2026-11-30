@@ -314,7 +314,8 @@ usage_daily (
 ### 7.1 本地（v1 主）
 
 - 开发：`pnpm dev`（gateway + Vite，Web 5173 proxy `/api` → 8787）；`AUTH_MODE=local`；SQLite `data/marvis.db`；dsh 日志 `data/dsh/sessions/`。本地验证形态：`pnpm build` 后由 gateway 在 8787 同端口托管 `apps/web/dist`（gateway 仍以 tsx 运行）；生产容器 / Docker 见 M1-4。
-- 生产：`docker compose up -d`；`app` 容器 + 可选 `caddy`；数据卷 `E:\marvis-data:/data`（Windows）。
+- 生产：`docker compose up -d --build`；`app` 容器；数据卷 `E:\marvis-data:/data`（Windows），workspace 卷 `E:\marvis-workspace:/workspace`；端口只发布到 `127.0.0.1:8787`。容器内 `HOST=0.0.0.0`，但 `AUTH_MODE=password`（`AUTH_SECRET` / `AUTH_PASSWORD_HASH` 由 `.env` 经 `env_file` 注入），不新增 local 豁免。`AUTH_COOKIE_SECURE=false` 只用于本地 HTTP。
+- 容器 profile：镜像内 `/opt/dsh-profile` 是 `sdk-minimal` 模板；entrypoint 在 `/data/dsh/profiles/sdk-minimal` 不存在时播种 `package.json` / `pnpm-workspace.yaml` / `cordis.yml` / `cordis.patch.yml`，并把 `node_modules` 软链到 `/opt/dsh-profile/node_modules`（不整目录复制，升级镜像时依赖自动跟随）。已有 profile 不覆盖，避免升级时丢用户配置。
 - 访问：`http://127.0.0.1:8787`；手机 / 另一台机器用 Tailscale；不映射公网端口。
 - 备份：每日 `VACUUM INTO` SQLite + tar `sessions/` + 配置（不含密钥）→ 数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`）；保留 7 日 + 4 周。
 - 恢复：`scripts/restore.sh`；每季度演练一次；备份文件含个人信息，放本地 E 盘 / 加密盘。
@@ -337,7 +338,7 @@ usage_daily (
 | `MARVIS_DB_PATH` | 覆盖 SQLite 文件路径；测试 / 特殊部署用 |
 | `AUTH_MODE` | `local` / `password` |
 | `AUTH_SECRET` | JWT 签名密钥，32+ 字节；`password` 必填 |
-| `AUTH_PASSWORD_HASH` | scrypt 哈希；`pnpm auth:hash` 生成；不存明文 |
+| `AUTH_PASSWORD_HASH` | scrypt 哈希；`pnpm auth:hash` 生成；不存明文；写进 compose 的 `env_file` 时必须用单引号包住，否则 `$salt` / `$hash` 会被插值成空串 |
 | `AUTH_TOKEN_TTL_SECONDS` | JWT 有效期，默认 30 天 |
 | `AUTH_COOKIE_SECURE` | 默认 `true`；本地 HTTP 调试设 `false` |
 | `AUTH_COOKIE_NAME` | 默认 `marvis_session` |
@@ -345,6 +346,7 @@ usage_daily (
 | `DATABASE_AUTH_TOKEN` | Turso token；本地空 |
 | `PUBLIC_BASE_URL` | 远程 Web / Cookie / 链接用 |
 | `LOG_LEVEL` | pino level |
+| `MARVIS_DATA_HOST` / `MARVIS_WORKSPACE_HOST` | 仅 compose：宿主机绑定路径，默认 `E:/marvis-data` / `E:/marvis-workspace` |
 | `MODEL_PROVIDER_*` | dsh 模型配置；不进代码 |
 
 ## 8. 观测、备份、故障
@@ -410,6 +412,7 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-11-30：v0.19，M1-4 Docker 本地一键启动：多阶段 `Dockerfile`（runtime 非 root）；`compose.yaml` 只发布 `127.0.0.1:8787`，`/data` 与 `/workspace` 独立 bind mount，`AUTH_MODE=password`；entrypoint 播种 dsh profile 配置并软链 `node_modules`，避免在 bind mount 上复制大目录；`AUTH_PASSWORD_HASH` 在 `env_file` 中必须用单引号防 Compose 插值；`hash-password.ts` 剥离 PowerShell 管道带来的 BOM；CI 增加 `docker` build job。真实容器 E2E：密码登录、真实 provider 对话、`restart` 后 history 不变、Web 200。
 - 2026-11-30：v0.18，Web 组件 / 集成测试：新增 `jsdom` + `@testing-library/react` + `@testing-library/user-event`（root devDependencies，运行时零影响）；覆盖 LoginScreen / Sidebar / Composer 交互与 `App` 的登录、会话恢复、发送、取消、SSE `resync`；fake `EventSource` 推帧。`vitest.config.ts` 纳入 `*.test.tsx` 并加载 `test-setup.ts`（补 jsdom 缺失的 `scrollIntoView`）。验证：typecheck、lint、308 tests、`vite build`。
 - 2026-11-29：v0.17，Web 分层：`App.tsx` 从 875 行降到 122 行；新增 `useSessionEvents`（EventSource / ready / resync / 事件映射）、`useChatSession`（会话 / 发送 / 取消 / 恢复）、`components/*`（Sidebar / ChatPanel / MessageList / Composer / LoginScreen）与 `events.ts` / `format.ts`；协议类型与解析统一走 `packages/shared`。验证：typecheck、lint、287 tests、`vite build`。
 - 2026-11-29：v0.16，删除 M0 兼容路由 `POST /api/v1/chat`、`/api/v1/chat/stream`；CLI / Web 统一走 `chat.send` + `/api/v1/events`。原先只经旧路由覆盖的 indexer / 预算预警 / budget 终帧测试迁移到 `TurnRunner` 与 `harness` 单测。

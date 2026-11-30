@@ -1,0 +1,28 @@
+# Container patch layer for the sdk-minimal profile.
+# Copied to $DSH_HOME/profiles/sdk-minimal on first start; keep paths container-relative.
+
+- insert:
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+      config:
+        providers:
+          opencode-go:
+            displayName: OpenCode Go
+            apiKeyEnv: OPENCODE_API_KEY
+            api: openai-completions
+            baseURL: https://opencode.ai/inference/go/openai/v1
+            models:
+              - id: deepseek-v4.1-flash
+                name: DeepSeek V4.1 Flash
+
+    - id: budget-guard
+      name: '@marvis/budget-guard'
+      config:
+        directivesDir: !!js dshHomePath('budget/directives')
+        cancelDir: !!js dshHomePath('cancel/directives')
+
+    - id: marvis-tools
+      name: '@marvis/marvis-tools'
+      config:
+        dataDir: !!js dshHomePath('marvis')
+        workspaceRoot: !!js process.env.MARVIS_WORKSPACE ?? process.cwd()
