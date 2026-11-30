@@ -75,6 +75,10 @@ function createRepository(records: readonly SessionRecord[] = []): TestRepositor
     async countSessions() {
       return rows.size;
     },
+    async replaceUsageDaily() {},
+    async listUsageDaily() {
+      return [];
+    },
     async close() {},
   };
 }

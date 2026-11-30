@@ -53,7 +53,7 @@
 - [ ] `apps/web`：今日计划 / 晚三对照 / 周检入口随 proactive / coach 模块接入；PWA 后补
 - [x] Dockerfile + docker-compose（app；Caddy 留 M1.5）；数据卷本地优先；本地 E2E：密码登录 / 真实对话 / 重启持久化通过
 - [x] GitHub Actions：lint → test → build → Docker build；云部署留到 M1.5（`verify` + `docker` job 首跑通过）
-- [ ] 基础可观测：pino 请求日志 + `/health` + 用量统计（tokens/成本每日汇总）
+- [x] 基础可观测：pino 请求日志 + `/health` + `/api/v1/usage`（tokens 每日重算；无价格源，cost 恒 NULL）——本地 `verify:full` 与 PR #2 CI `verify` + `docker` 通过
 - [ ] **备份**：SQLite + JSONL 每日打包到数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`），含恢复脚本；云上后再加 Turso 导出
 - [ ] 推送通道抽象接口预留（CLI/Web inbox；IM adapter v1.x）
 

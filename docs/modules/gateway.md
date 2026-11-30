@@ -126,7 +126,7 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 ### 3.3 REST / 静态
 
 - `GET /api/v1/health`：`{ok, service, version, db}`；不泄露内部路径 / 密钥。
-- `GET /api/v1/usage?range=7d`：请求数 / tokens / 成本；M1-4 可观测落地（当前未实现）。
+- `GET /api/v1/usage?days=N`：每日请求数 / tokens / `cost_usd`（恒 NULL）；需鉴权，口径见 §8。
 - `POST /api/v1/auth/login` / `logout`；`GET /api/v1/auth/me`。
 - `GET /` 静态 Web：`apps/web/dist` 存在时自动托管（`MARVIS_WEB_DIST` 可覆盖；未构建则只提供 API）；`index.html` 在 gateway 启动时读入，重新构建后需重启 gateway；`/assets/*` 内容哈希长缓存，`index.html` / SPA fallback `no-cache`；未知无扩展名路径 fallback `index.html`，带扩展名或 `/api/*` 返回 404。
 
@@ -283,6 +283,12 @@ usage_daily (
 - 错误分两段：参数 / 忙 / 未知 session 在 RPC 同步返回；provider / 预算 / 取消在 SSE 异步返回。
 - `turn.end` 由 gateway 统一发一次，dsh 原始 `turn/end` 不直接透传；`status` 映射见 §3.2。
 
+**M1-5 实现（2026-11-30）**
+
+- `usage_daily` 由 `usage.ts` 的 `scanUsageDays` 从 dsh 日志按本地日重算；仓储 `replaceUsageDaily` 在事务内先删后写，`listUsageDaily(fromDay)` 读取。
+- `requests` 计带 usage 的 `assistant/message` / `assistant/attempt` / `compaction/summary`；`input_tokens = inputTokens + cacheReadTokens + cacheWriteTokens`，与预算账本 `billedTokens` 口径一致。
+- `cost_usd` 恒 `NULL`；价格源确定前不写 0，也不估。
+
 ## 6. CLI / Web
 
 ### 6.1 CLI
@@ -346,15 +352,16 @@ usage_daily (
 | `DATABASE_AUTH_TOKEN` | Turso token；本地空 |
 | `PUBLIC_BASE_URL` | 远程 Web / Cookie / 链接用 |
 | `LOG_LEVEL` | pino level |
+| `TZ` | 进程时区；compose 默认 `Asia/Shanghai`，决定 `usage_daily` 的「日」边界 |
 | `MARVIS_DATA_HOST` / `MARVIS_WORKSPACE_HOST` | 仅 compose：宿主机绑定路径，默认 `E:/marvis-data` / `E:/marvis-workspace` |
 | `MODEL_PROVIDER_*` | dsh 模型配置；不进代码 |
 
 ## 8. 观测、备份、故障
 
-- 日志：pino JSON；`request_id`、method、status、duration、session_id、tokens、cost；不记正文 / 密钥。
-- 健康：`/api/v1/health` 只返回 ok / 版本 / DB / dsh / last_event；云上限制来源。
-- 用量：`usage_daily` + `/api/v1/usage`；未知成本 `NULL`，不估。
-- 错误：结构化错误码 + request_id；5xx 记 stack 到日志，不回客户端。
+- 日志：pino JSON 到 stdout（`LOG_LEVEL`，默认 info；测试默认 silent）；每个请求一行：`request_id`、method、path（不含 query）、status、duration_ms，鉴权后附 `auth_mode` / `auth_aud` / `auth_via`；响应回写 `x-request-id`。不记正文 / header / 密钥；pino redact 覆盖根级与四层嵌套内的 password / token / authorization / cookie / `AUTH_SECRET` / `AUTH_PASSWORD_HASH`；`err` 走白名单序列化（type / message / stack / code / cause），HTTP 客户端错误的 `config` / `request` 不落日志。
+- 错误：结构化错误码 + request_id；未捕获异常由 `onError` 记 stack 到日志，客户端只收 `{error:"internal_error", request_id}`。
+- 健康：`/api/v1/health` 只返回 ok / 版本 / DB；dsh 主动探测延后。
+- 用量：`GET /api/v1/usage?days=N`（1–90，默认 7，需鉴权）每次从 dsh 事件日志重算窗口内 `usage_daily`（先删后写，异步读取，不阻塞 SSE），返回每日 `requests / input_tokens / output_tokens / cost_usd` 与 totals；`requests` = 带 usage 的计费事件数；`input_tokens + output_tokens` = 预算账本 `billedTokens`（`totalTokens` 优先，cache read / write 归入 input）；`cost_usd` 恒 `NULL`（无可信价格源，不估）。「日」按进程时区切分：本地开发用系统时区，容器由 compose 注入 `TZ`（默认 `Asia/Shanghai`）。
 - 故障：
   - dsh 崩溃：gateway 捕获，SSE 发 `error` 并关闭；日志在，重启恢复；客户端重连。
   - SSE 断：心跳 + `Last-Event-ID` 重放；缺口 `resync`。
@@ -412,6 +419,7 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-11-30：v0.20，M1-5 基础可观测：pino JSON 请求日志（request_id / status / duration / auth 元数据；redact 覆盖四层嵌套密钥，`err` 白名单序列化丢弃 HTTP `config` / `request`）；`onError` 记录 5xx stack 并返回 request_id；`/api/v1/usage?days=N` 从 dsh 日志异步重算 `usage_daily`（`totalTokens` 优先，与预算 `billedTokens` 对齐），`cost_usd` 恒 NULL；容器注入 `TZ`（默认 Asia/Shanghai）固定「日」边界；新增 `logger.ts` / `usage.ts` 与对应测试。验证：typecheck、lint、324 tests、smoke、临时 gateway 实跑；PR #2 CI `verify` + `docker` 通过。
 - 2026-11-30：v0.19，M1-4 Docker 本地一键启动：多阶段 `Dockerfile`（runtime 非 root）；`compose.yaml` 只发布 `127.0.0.1:8787`，`/data` 与 `/workspace` 独立 bind mount，`AUTH_MODE=password`；entrypoint 播种 dsh profile 配置并软链 `node_modules`，避免在 bind mount 上复制大目录；`AUTH_PASSWORD_HASH` 在 `env_file` 中必须用单引号防 Compose 插值；`hash-password.ts` 剥离 PowerShell 管道带来的 BOM；CI 增加 `docker` build job。真实容器 E2E：密码登录、真实 provider 对话、`restart` 后 history 不变、Web 200。
 - 2026-11-30：v0.18，Web 组件 / 集成测试：新增 `jsdom` + `@testing-library/react` + `@testing-library/user-event`（root devDependencies，运行时零影响）；覆盖 LoginScreen / Sidebar / Composer 交互与 `App` 的登录、会话恢复、发送、取消、SSE `resync`；fake `EventSource` 推帧。`vitest.config.ts` 纳入 `*.test.tsx` 并加载 `test-setup.ts`（补 jsdom 缺失的 `scrollIntoView`）。验证：typecheck、lint、308 tests、`vite build`。
 - 2026-11-29：v0.17，Web 分层：`App.tsx` 从 875 行降到 122 行；新增 `useSessionEvents`（EventSource / ready / resync / 事件映射）、`useChatSession`（会话 / 发送 / 取消 / 恢复）、`components/*`（Sidebar / ChatPanel / MessageList / Composer / LoginScreen）与 `events.ts` / `format.ts`；协议类型与解析统一走 `packages/shared`。验证：typecheck、lint、287 tests、`vite build`。

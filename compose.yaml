@@ -19,6 +19,7 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: "8787"
+      TZ: ${TZ:-Asia/Shanghai}
       AUTH_MODE: password
       AUTH_COOKIE_SECURE: "false"
       MARVIS_DATA_DIR: /data

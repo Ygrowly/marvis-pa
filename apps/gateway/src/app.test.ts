@@ -8,8 +8,10 @@ import { type AuthService, createAuthService, hashPassword } from './auth.js';
 import type { BudgetDirective, ChatBudget } from './budget.js';
 import { SessionEventBus } from './event-bus.js';
 import type { ChatHarness } from './harness.js';
+import type { Logger } from './logger.js';
 import { SqliteSessionRepository } from './session-store.js';
 import { TurnRegistry } from './turn-registry.js';
+import { localDayKey } from './usage.js';
 import type { BudgetWarning } from './warnings.js';
 
 const TEST_DIRECTIVE: BudgetDirective = {
@@ -36,6 +38,24 @@ function passwordAuth(): AuthService {
     cookieSecure: false,
     cookieName: 'marvis_session',
   });
+}
+
+type CapturedLog = { level: string; fields: Record<string, unknown>; message?: string };
+
+function captureLogger(): { logger: Logger; entries: CapturedLog[] } {
+  const entries: CapturedLog[] = [];
+  const record = (level: string) => (fields: Record<string, unknown>, message?: string) => {
+    entries.push({ level, fields, message });
+  };
+  return {
+    logger: {
+      debug: record('debug'),
+      info: record('info'),
+      warn: record('warn'),
+      error: record('error'),
+    },
+    entries,
+  };
 }
 
 function fakeBudget(
@@ -515,5 +535,157 @@ describe('events endpoint', () => {
     await reader?.cancel();
 
     expect(text).toContain(`"active_turn_id":"${turn.turnId}"`);
+  });
+});
+
+describe('request logging', () => {
+  it('logs one structured line per request and echoes the client request id', async () => {
+    const { logger, entries } = captureLogger();
+    const app = createApp({ budget: fakeBudget(), logger, webDist: null });
+
+    const res = await app.request('/api/v1/health', {
+      headers: { 'x-request-id': 'req-test-1' },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-request-id')).toBe('req-test-1');
+    const request = entries.find((entry) => entry.message === 'request');
+    expect(request?.fields).toMatchObject({
+      request_id: 'req-test-1',
+      method: 'GET',
+      path: '/api/v1/health',
+      status: 200,
+    });
+    expect(typeof request?.fields.duration_ms).toBe('number');
+  });
+
+  it('replaces an unsafe client request id with a generated one', async () => {
+    const { logger, entries } = captureLogger();
+    const app = createApp({ budget: fakeBudget(), logger, webDist: null });
+
+    const res = await app.request('/api/v1/health', {
+      headers: { 'x-request-id': 'bad id!' },
+    });
+
+    const id = res.headers.get('x-request-id');
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(entries.find((entry) => entry.message === 'request')?.fields.request_id).toBe(id);
+  });
+
+  it('returns 500 with the request id and logs the error stack', async () => {
+    const { logger, entries } = captureLogger();
+    const sessions = new SqliteSessionRepository(':memory:');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marvis-app-usage-error-'));
+    sessions.replaceUsageDaily = async () => {
+      throw new Error('boom');
+    };
+    try {
+      const app = createApp({
+        budget: fakeBudget(),
+        sessions,
+        logger,
+        dshHome: dir,
+        webDist: null,
+      });
+      const res = await app.request('/api/v1/usage');
+
+      expect(res.status).toBe(500);
+      const body = (await res.json()) as { error: string; request_id: string };
+      expect(body.error).toBe('internal_error');
+      expect(body.request_id).toBe(res.headers.get('x-request-id'));
+
+      const failure = entries.find((entry) => entry.message === 'request failed');
+      if (failure === undefined) {
+        throw new Error('missing request failed log');
+      }
+      expect(failure.fields.request_id).toBe(body.request_id);
+      expect((failure.fields.err as Error).message).toBe('boom');
+    } finally {
+      await sessions.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('usage endpoint', () => {
+  it('rebuilds usage_daily from dsh logs and returns daily rows plus totals', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marvis-app-usage-'));
+    const sessionDir = path.join(dir, 'sessions', 's1');
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const time = Date.now();
+    fs.writeFileSync(
+      path.join(sessionDir, 'session.v4.jsonl'),
+      JSON.stringify({
+        type: 'assistant/message',
+        time,
+        data: { usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2 } },
+      }),
+    );
+
+    const sessions = new SqliteSessionRepository(':memory:');
+    try {
+      const app = createApp({ budget: fakeBudget(), sessions, dshHome: dir, webDist: null });
+      const res = await app.request('/api/v1/usage?days=2');
+
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        days: Array<Record<string, unknown>>;
+        totals: Record<string, unknown>;
+      };
+      expect(body.days).toEqual([
+        {
+          day: localDayKey(time),
+          requests: 1,
+          input_tokens: 12,
+          output_tokens: 5,
+          cost_usd: null,
+        },
+      ]);
+      expect(body.totals).toEqual({
+        requests: 1,
+        input_tokens: 12,
+        output_tokens: 5,
+        cost_usd: null,
+      });
+
+      const invalid = await app.request('/api/v1/usage?days=0');
+      expect(invalid.status).toBe(400);
+      await expect(invalid.json()).resolves.toEqual({ error: 'invalid_request' });
+    } finally {
+      await sessions.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('requires authentication in password mode', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marvis-app-usage-auth-'));
+    const sessions = new SqliteSessionRepository(':memory:');
+    try {
+      const app = createApp({
+        budget: fakeBudget(),
+        sessions,
+        auth: passwordAuth(),
+        dshHome: dir,
+        webDist: null,
+      });
+
+      const unauthorized = await app.request('/api/v1/usage');
+      expect(unauthorized.status).toBe(401);
+
+      const login = await app.request('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: AUTH_PASSWORD, client: 'cli' }),
+      });
+      const { token } = (await login.json()) as { token: string };
+
+      const allowed = await app.request('/api/v1/usage', {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(allowed.status).toBe(200);
+    } finally {
+      await sessions.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

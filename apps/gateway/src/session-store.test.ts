@@ -96,4 +96,24 @@ describe('SqliteSessionRepository', () => {
     expect(active.map((session) => session.id)).toEqual(['c', 'a']);
     expect(await repo.listSessions({ limit: 1 })).toHaveLength(1);
   });
+
+  it('replaces the usage projection and lists it from a day', async () => {
+    const repo = createRepository();
+    await repo.replaceUsageDaily([
+      { day: '2026-11-29', requests: 2, inputTokens: 10, outputTokens: 5, costUsd: null },
+      { day: '2026-11-30', requests: 1, inputTokens: 3, outputTokens: 1, costUsd: null },
+    ]);
+
+    await expect(repo.listUsageDaily('2026-11-30')).resolves.toEqual([
+      { day: '2026-11-30', requests: 1, inputTokens: 3, outputTokens: 1, costUsd: null },
+    ]);
+
+    // Rebuilds replace the whole window instead of accumulating.
+    await repo.replaceUsageDaily([
+      { day: '2026-11-30', requests: 9, inputTokens: 30, outputTokens: 10, costUsd: null },
+    ]);
+    await expect(repo.listUsageDaily('')).resolves.toEqual([
+      { day: '2026-11-30', requests: 9, inputTokens: 30, outputTokens: 10, costUsd: null },
+    ]);
+  });
 });
