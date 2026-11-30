@@ -2,10 +2,11 @@ import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { AuthConfigError, authConfigFromEnv, createAuthService, isLoopbackHost } from './auth.js';
+import { BackupRunner } from './backup.js';
 import { createHarness, resolveDshHome } from './harness.js';
 import { createLogger } from './logger.js';
 import { indexTurnEvents, reconcileSessionIndex } from './session-index.js';
-import { resolveDbPath, SqliteSessionRepository } from './session-store.js';
+import { resolveDataDir, resolveDbPath, SqliteSessionRepository } from './session-store.js';
 
 // A repo-root .env is convenient for local keys; the real environment wins.
 try {
@@ -46,17 +47,25 @@ if (indexed.scanned > 0 || indexed.archived > 0 || indexed.skipped > 0) {
 }
 
 const harness = createHarness();
+const backup = new BackupRunner({
+  dataDir: resolveDataDir(),
+  dbPath: resolveDbPath(),
+  dshHome: resolveDshHome(),
+  logger,
+});
 const app = createApp({
   harness,
   sessions,
   auth,
   logger,
   onTurnEvents: (sessionId, events) => indexTurnEvents(sessions, sessionId, events),
+  backupStatus: () => backup.getStatus(),
 });
 
 const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
   logger.info({ hostname, port: info.port }, 'marvis gateway listening');
 });
+backup.start();
 
 let shuttingDown = false;
 const shutdown = (signal: string) => {
@@ -65,6 +74,7 @@ const shutdown = (signal: string) => {
   }
   shuttingDown = true;
   logger.info({ signal }, 'shutting down');
+  backup.stop();
 
   server.close(async () => {
     await harness.close().catch(() => {});

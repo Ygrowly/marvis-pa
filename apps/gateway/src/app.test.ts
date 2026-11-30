@@ -140,6 +140,23 @@ describe('gateway app', () => {
     }
   });
 
+  it('reports backup degradation without failing liveness', async () => {
+    const app = createApp({
+      budget: fakeBudget(),
+      backupStatus: () => ({
+        last_success_at: null,
+        last_error: 'disk full',
+        consecutive_failures: 2,
+        state: 'degraded',
+      }),
+    });
+
+    const res = await app.request('/api/v1/health');
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({ ok: true, backup: 'degraded' });
+  });
+
   it('serves the built web app and falls back to index for SPA routes', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marvis-web-'));
     fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><div id="root"></div>');
