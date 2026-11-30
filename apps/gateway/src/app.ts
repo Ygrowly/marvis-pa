@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { getConnInfo } from '@hono/node-server/conninfo';
@@ -6,12 +7,18 @@ import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
-import { type AuthService, type AuthVariables, createLocalAuthService } from './auth.js';
+import {
+  type AuthContext,
+  type AuthService,
+  type AuthVariables,
+  createLocalAuthService,
+} from './auth.js';
 import { BudgetLedger, type ChatBudget } from './budget.js';
 import { resolveCancelDir } from './cancel.js';
 import { SessionEventBus } from './event-bus.js';
 import { type ChatHarness, createHarness, resolveDshHome } from './harness.js';
 import { isSafeSessionId } from './ids.js';
+import { createLogger, type Logger, messageLogger } from './logger.js';
 import { FixedWindowRateLimiter } from './rate-limit.js';
 import { handleRpc, type SessionHistoryReader } from './rpc.js';
 import { RunGate } from './run-gate.js';
@@ -20,6 +27,9 @@ import type { TurnEventIndexer } from './session-index.js';
 import type { SessionRepository } from './session-store.js';
 import { TurnRegistry } from './turn-registry.js';
 import { type ChatService, TurnRunner } from './turn-runner.js';
+import { scanUsageDays } from './usage.js';
+
+type AppVariables = AuthVariables & { requestId: string };
 
 type AppOptions = {
   harness?: ChatHarness;
@@ -34,6 +44,7 @@ type AppOptions = {
   cancelDir?: string;
   dshHome?: string;
   history?: SessionHistoryReader;
+  logger?: Logger;
   /** Built Vite output; `null` disables static hosting (tests / API-only). */
   webDist?: string | null;
 };
@@ -41,8 +52,9 @@ type AppOptions = {
 export function createApp(options: AppOptions = {}) {
   const dshHome = options.dshHome ?? resolveDshHome();
   const webDist = options.webDist === undefined ? resolveWebDist() : options.webDist;
+  const logger = options.logger ?? createLogger();
   const harness = options.harness ?? createHarness();
-  const budget = options.budget ?? new BudgetLedger({ dshHome, logger: console });
+  const budget = options.budget ?? new BudgetLedger({ dshHome, logger: messageLogger(logger) });
   const gate = options.gate ?? new RunGate();
   const turns = options.turns ?? new TurnRegistry();
   const sessions = options.sessions;
@@ -67,11 +79,37 @@ export function createApp(options: AppOptions = {}) {
             sessionExists: async (sessionId: string) =>
               (await sessions.getSession(sessionId)) !== null,
           }),
-      logger: console,
+      logger: messageLogger(logger),
     });
   const loginLimiter = new FixedWindowRateLimiter();
   const rpcLimiter = new FixedWindowRateLimiter();
-  const app = new Hono<{ Variables: AuthVariables }>();
+  const app = new Hono<{ Variables: AppVariables }>();
+
+  // Outermost middleware: every request, including 401/404/500, gets one line.
+  app.use('*', async (c, next) => {
+    const requestId = readRequestId(c.req.header('x-request-id')) ?? randomUUID();
+    c.set('requestId', requestId);
+    c.header('x-request-id', requestId);
+    const started = performance.now();
+    try {
+      await next();
+    } finally {
+      const auth = c.get('auth') as AuthContext | undefined;
+      logger.info(
+        {
+          request_id: requestId,
+          method: c.req.method,
+          path: c.req.path,
+          status: c.res?.status ?? 500,
+          duration_ms: Math.round(performance.now() - started),
+          ...(auth === undefined
+            ? {}
+            : { auth_mode: auth.mode, auth_aud: auth.aud, auth_via: auth.via }),
+        },
+        'request',
+      );
+    }
+  });
 
   app.use('*', async (c, next) => {
     c.header('X-Content-Type-Options', 'nosniff');
@@ -151,6 +189,39 @@ export function createApp(options: AppOptions = {}) {
     } catch {
       return c.json({ ok: false, service: 'marvis-gateway', version: '0.0.0', db: 'error' }, 503);
     }
+  });
+
+  app.get('/api/v1/usage', async (c) => {
+    if (sessions === undefined) {
+      return c.json({ error: 'unavailable' }, 503);
+    }
+    const rawDays = c.req.query('days');
+    const days = rawDays === undefined ? DEFAULT_USAGE_DAYS : parseUsageDays(rawDays);
+    if (days === null) {
+      return c.json({ error: 'invalid_request' }, 400);
+    }
+
+    // The dsh logs are the source of truth; rebuilding keeps the projection
+    // correct across restarts and missed live events.
+    const scanned = await scanUsageDays(path.join(dshHome, 'sessions'), days, Date.now());
+    await sessions.replaceUsageDaily(scanned);
+    const rows = await sessions.listUsageDaily('');
+
+    return c.json({
+      days: rows.map((row) => ({
+        day: row.day,
+        requests: row.requests,
+        input_tokens: row.inputTokens,
+        output_tokens: row.outputTokens,
+        cost_usd: row.costUsd,
+      })),
+      totals: {
+        requests: rows.reduce((sum, row) => sum + row.requests, 0),
+        input_tokens: rows.reduce((sum, row) => sum + row.inputTokens, 0),
+        output_tokens: rows.reduce((sum, row) => sum + row.outputTokens, 0),
+        cost_usd: null,
+      },
+    });
   });
 
   app.post('/api/v1/auth/login', async (c) => {
@@ -352,6 +423,13 @@ export function createApp(options: AppOptions = {}) {
     });
   }
 
+  app.onError((error, c) => {
+    const requestId = c.get('requestId');
+    // 5xx stacks belong in the log; the client only gets the request id.
+    logger.error({ request_id: requestId, err: error }, 'request failed');
+    return c.json({ error: 'internal_error', request_id: requestId }, 500);
+  });
+
   return app;
 }
 
@@ -366,6 +444,25 @@ function resolveWebDist(): string | null {
 
 function isApiPath(pathname: string): boolean {
   return pathname === '/api' || pathname.startsWith('/api/');
+}
+
+const DEFAULT_USAGE_DAYS = 7;
+const MAX_USAGE_DAYS = 90;
+
+function parseUsageDays(raw: string): number | null {
+  const days = Number(raw);
+  if (!Number.isSafeInteger(days) || days < 1 || days > MAX_USAGE_DAYS) {
+    return null;
+  }
+  return days;
+}
+
+/** Reuse a client id only when it is bounded and log-safe. */
+function readRequestId(value: string | undefined): string | null {
+  if (value === undefined) {
+    return null;
+  }
+  return /^[A-Za-z0-9._:-]{1,64}$/.test(value) ? value : null;
 }
 
 /** Local mode has no cookie: only loopback pages may drive the agent. */

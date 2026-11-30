@@ -490,16 +490,34 @@ function dayWindow(now: number): DayWindow {
 function usageOfEvent(event: { readonly type: string; readonly data?: unknown }): EventUsage {
   switch (event.type) {
     case 'assistant/message':
-    case 'compaction/summary': {
-      const data = isRecord(event.data) ? event.data : undefined;
-      return usageResult(data?.usage);
-    }
+    case 'compaction/summary':
     case 'assistant/attempt': {
-      const data = isRecord(event.data) ? event.data : undefined;
-      return usageResult(lastUsageChunk(data?.stream));
+      const usage = tokenUsageOfEvent(event);
+      return usage === null ? { kind: 'missing' } : { kind: 'tokens', tokens: billedTokens(usage) };
     }
     default:
       return { kind: 'ignored' };
+  }
+}
+
+/** Usage carried by one billed event, or null when the event has none. */
+export function tokenUsageOfEvent(event: {
+  readonly type: string;
+  readonly data?: unknown;
+}): TokenUsage | null {
+  switch (event.type) {
+    case 'assistant/message':
+    case 'compaction/summary': {
+      const data = isRecord(event.data) ? event.data : undefined;
+      return isTokenUsage(data?.usage) ? data.usage : null;
+    }
+    case 'assistant/attempt': {
+      const data = isRecord(event.data) ? event.data : undefined;
+      const usage = lastUsageChunk(data?.stream);
+      return isTokenUsage(usage) ? usage : null;
+    }
+    default:
+      return null;
   }
 }
 
@@ -518,13 +536,6 @@ function lastUsageChunk(stream: unknown): unknown {
     }
   }
   return undefined;
-}
-
-function usageResult(value: unknown): EventUsage {
-  if (!isTokenUsage(value)) {
-    return { kind: 'missing' };
-  }
-  return { kind: 'tokens', tokens: billedTokens(value) };
 }
 
 function isTokenUsage(value: unknown): value is TokenUsage {

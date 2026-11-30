@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { UsageDayRecord } from './usage.js';
 
 const SCHEMA_VERSION = 1;
 
@@ -65,7 +66,18 @@ export interface SessionRepository {
   /** Archive active rows whose dsh log was not found during a complete scan. */
   markMissing(seenDshSessionIds: readonly string[]): Promise<number>;
   countSessions(status?: SessionStatus): Promise<number>;
+  /** Replace the whole projection: the dsh logs are the source of truth. */
+  replaceUsageDaily(days: readonly UsageDayRecord[]): Promise<void>;
+  listUsageDaily(fromDay: string): Promise<UsageDayRecord[]>;
   close(): Promise<void>;
+}
+
+interface UsageRow {
+  day: string;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number | null;
 }
 
 interface SessionRow {
@@ -231,6 +243,55 @@ export class SqliteSessionRepository implements SessionRepository {
           .prepare('SELECT count(*) AS n FROM gateway_sessions WHERE status = ?')
           .get(status)) as unknown as { n: number | bigint };
     return Number(row.n);
+  }
+
+  async replaceUsageDaily(days: readonly UsageDayRecord[]): Promise<void> {
+    const updatedAt = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.exec('DELETE FROM usage_daily');
+      const insert = this.db.prepare(
+        `
+          INSERT INTO usage_daily
+            (day, requests, input_tokens, output_tokens, cost_usd, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `,
+      );
+      for (const day of days) {
+        insert.run(
+          day.day,
+          day.requests,
+          day.inputTokens,
+          day.outputTokens,
+          day.costUsd,
+          updatedAt,
+        );
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  async listUsageDaily(fromDay: string): Promise<UsageDayRecord[]> {
+    const rows = this.db
+      .prepare(
+        `
+          SELECT day, requests, input_tokens, output_tokens, cost_usd
+          FROM usage_daily
+          WHERE day >= ?
+          ORDER BY day ASC
+        `,
+      )
+      .all(fromDay) as unknown as UsageRow[];
+    return rows.map((row) => ({
+      day: row.day,
+      requests: Number(row.requests),
+      inputTokens: Number(row.input_tokens),
+      outputTokens: Number(row.output_tokens),
+      costUsd: row.cost_usd === null ? null : Number(row.cost_usd),
+    }));
   }
 
   async close(): Promise<void> {
