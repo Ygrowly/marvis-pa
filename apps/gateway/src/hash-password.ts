@@ -7,6 +7,8 @@ for await (const chunk of process.stdin) {
 }
 const password = Buffer.concat(chunks)
   .toString('utf8')
+  // Windows PowerShell 5.1 pipes strings as UTF-8 with a BOM and CRLF.
+  .replace(/^\uFEFF/, '')
   .replace(/\r?\n$/, '');
 
 if (password.length === 0) {
