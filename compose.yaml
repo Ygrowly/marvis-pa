@@ -1,0 +1,34 @@
+name: marvis-pa
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24.22.3-bookworm-slim}
+    image: marvis-pa:local
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:${MARVIS_PORT:-8787}:8787"
+    env_file:
+      - path: ${MARVIS_ENV_FILE:-.env}
+        required: false
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8787"
+      AUTH_MODE: password
+      AUTH_COOKIE_SECURE: "false"
+      MARVIS_DATA_DIR: /data
+      MARVIS_DB_PATH: /data/marvis.db
+      DSH_HOME: /data/dsh
+      MARVIS_WORKSPACE: /workspace
+    volumes:
+      - type: bind
+        source: ${MARVIS_DATA_HOST:-E:/marvis-data}
+        target: /data
+      - type: bind
+        source: ${MARVIS_WORKSPACE_HOST:-E:/marvis-workspace}
+        target: /workspace
