@@ -38,3 +38,7 @@ Thumbs.db
 .turbo/
 .cache/
 .claude/settings.local.json
+
+# local skill links (canonical files live in .agents/skills/)
+.claude/skills/ai-coding
+.claude/skills/marvis-verify

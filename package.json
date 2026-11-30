@@ -17,7 +17,10 @@
     "typecheck": "tsc -p tsconfig.json && pnpm --filter @marvis/web typecheck",
     "test": "vitest run",
     "lint": "biome check .",
-    "format": "biome format --write ."
+    "format": "biome format --write .",
+    "verify:fast": "tsx scripts/verify.ts --fast",
+    "verify:full": "tsx scripts/verify.ts --full",
+    "smoke": "tsx scripts/smoke.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",

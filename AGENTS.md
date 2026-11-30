@@ -37,6 +37,12 @@
 - 设计规则落 schema / 代码 / 测试，不落 prompt（P3）；每个机制必须能指认 `METHODS.md` 出处，否则标「假设，待验证」（P11）。
 - 不过度设计：v1 范围外的东西写进「延后」，不提前实现。
 
+## AI Coding 工作流
+
+- 非平凡改动按全局 `ai-coding` skill：repo readiness → 任务卡（需求 × 验证条件）→ 环境先行 → 切片实现 → 验证 + 独立 review → 证据收口。
+- 项目验证入口：`.agents/skills/marvis-verify/SKILL.md`；命令 `pnpm verify:fast` / `pnpm verify:full`。
+- 学习 overlay 仍按本文件「学习协议」执行；它不改变通用工作流。
+
 ## 证据纪律
 
 - 只报告实际执行的命令与真实输出；没跑就标 `NOT RUN` / `NOT VERIFIED`。
