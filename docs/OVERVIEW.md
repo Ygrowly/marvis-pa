@@ -127,7 +127,7 @@ pnpm cli chat "你好"               # 另一终端；继续会话加 --session 
 pnpm build                         # 构建 apps/web/dist；之后 gateway 在 8787 同端口托管 Web
 ```
 
-- Web 开发地址 `http://127.0.0.1:5173`；本地验证形态构建后直接开 `http://127.0.0.1:8787`。gateway 启动时缓存 `index.html`，构建后需重启 gateway 才会切到新产物；生产容器见 M1-4。
+- Web 开发地址 `http://localhost:5173`（Vite 默认绑定 localhost；设置 `server.host` 后按配置访问）；本地验证形态构建后直接开 `http://127.0.0.1:8787`。gateway 启动时缓存 `index.html`，构建后需重启 gateway 才会切到新产物；生产容器见 M1-4。
 - gateway 启动时读取仓库根 `.env`（`process.loadEnvFile`），已有环境变量优先；key 不进仓库 / 日志 / 文档。
 - gateway 启动时若未设置 `MARVIS_WORKSPACE`，默认仓库根；dsh turn 与 `file_read` 共用同一 workspace，避免相对路径解析到 `apps/gateway`。
 

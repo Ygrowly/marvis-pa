@@ -44,55 +44,48 @@
 - 本次是工具 / 流程改动，不涉及记忆、掌握度、coach、调度、评测等关键路径。
 - 主人需过目：`scripts/smoke.ts` 的断言是否真的证明了主流程；`ci.yml` 的 Node / pnpm 版本是否与本地一致。
 
-## 证据
+## 证据（2026-11-30 提交前复验）
 
 ```text
-命令：pnpm verify:fast
-退出码：0
-摘要：typecheck 2.8s / lint 1.3s / test 32.5s；Test Files 34 passed，Tests 308 passed
-
 命令：pnpm verify:full
 退出码：0
-摘要：typecheck 2.4s / lint 0.9s / test 5.7s / build 1.5s / smoke 0.9s
-smoke：health 200；turn turn-18730579-cf29-42b5-8420-bafe6c9cb00b；
-       sse ready, message.done, turn.end；replay true；sessions 1
-
-命令：node install.mjs --global（skill 仓库）
-退出码：0
-摘要：~/.agents/skills/ai-coding 与 ~/.claude/skills/ai-coding 链接创建
-
-命令：Start-Process pnpm gateway（PORT=8799，临时 MARVIS_DATA_DIR / DSH_HOME，已 build 的 web）
-输出：health 200 {"ok":true,"service":"marvis-gateway","version":"0.0.0","db":"ok"}
-      web 200 bytes=451
-清理：首次 Stop-Process 只杀了父进程，tsx watch 残留；按端口/进程树二次清理后确认无监听。
-      该教训已写进 marvis-verify 的「清理」小节。
-
-NOT RUN：CI 首跑（未 push / 未开 PR）
-NOT RUN：真实 provider 联调（未用 key；smoke 用 fake harness）
-NOT RUN：独立 review 子 agent（被中断；以下为自查）
+摘要：typecheck 2.3s / lint 1.1s / test 6.2s / build 1.8s / smoke 1.2s
+测试：34 files / 308 tests passed
+smoke：health 200；sse ready, message.done, turn.end；replay true；sessions 1
+Node：pnpm exec node -v = v24.22.3（与 ci.yml / package.json engines 一致）
 ```
+
+真实 provider（隔离 DB + 临时 workspace，测试会话已清理）：
+
+```text
+pnpm cli chat "只回复四个字：联通成功"                              → 联通成功, exit 0, 7s
+pnpm cli chat --session session-3e9fd87b... "我上一条让你回复哪四个字？" → 联通成功, exit 0, 4s
+pnpm cli history session-3e9fd87b... --json                        → 4 条消息，last_seq 20
+```
+
+NOT RUN：CI 首跑；GitHub branch protection 配置；standalone pnpm（非 corepack / action-setup 场景）。
 
 ## Review findings
 
 | 严重度 | 需求 | 失败场景 | 处理 |
 |---|---|---|---|
+| Major | R4 | skill 写 Web 地址 `127.0.0.1:5173`，实际 Vite 默认绑定 localhost；本机 127.0.0.1 连不上 | 已改为 `localhost:5173`，并在 OVERVIEW 同步 |
+| Minor | R4 | skill 写登录入口 `/login`，实际无路由，未登录时任意 URL 渲染登录页 | 已改为「未登录时任意 URL 渲染登录页；登录后 URL 不变」 |
+| Minor | R4 | skill 的「M0 实际范围」已含 M1 的 auth / archive / resume | 已改为「当前实际范围（M1 进行中）」 |
+| Minor | R3 | CI 只配 main push + PR，当前分支 push 不触发 | 已改为所有 push + PR；branch protection 仍需在 GitHub 配置，未验证 |
 | Minor | R4 | 新克隆的机器上 Claude Code 不会自动发现 `.agents/skills/marvis-verify`；需要本机 `.claude/skills` 链接 | 本机已建 junction；其他机器按 `AGENTS.md` 指针直接读文件，或手动建链接 |
-| Minor | R3 | CI 只配了 `main` push + PR；当前分支直接 push 不会触发 | 标准做法；开 PR 或合并到 main 后首跑，状态记 `NOT RUN` |
+| Major（条件性） | R1 / R2 | `verify.ts` 假定 `npm_execpath` 是 JS；standalone pnpm 的原生可执行路径用 `node` 启动会失败 | 已区分 JS / 原生 / cmd 三类；CI 与 corepack 场景已验证，standalone `NOT VERIFIED` |
+| Minor | R4 | skill 的 SSE 清单漏 `step.start` / `step.end`；`409 session_busy` 实为 JSON-RPC `4090` + HTTP 200；`session.history` 返回 200 不等于成功 | 已补事件、改错误码表述、改为检查结果字段，并链接 `docs/modules/gateway.md` |
+| Minor | R1 / R2 | `verify.ts` 用 `process.exit` 可能截断 summary；smoke 命令与 `package.json` 重复定义 | 已改 `process.exitCode` + `break`；verify 改为调用 `pnpm smoke` |
+| Minor | R2 | smoke 的 `createApp` 在 try 外，早期失败会泄漏临时目录；SSE reader 未 catch | 已把 `createApp` 移入 try/finally；SSE reader 暴露 `cancel()` 并在 finally 调用；`frames` 加 catch |
+| Nit | R3 | CI actions 未 pin SHA、未声明 permissions | 已加 `permissions: contents: read`；SHA pin 未做（无仓库标准） |
+| Minor | R2 | 二次复核：smoke 早期断言失败时，SSE reader 仍等 5s 超时才退出 | 已暴露 `cancel()` 并在 finally 调用，立即解除挂起读 |
+| Minor | R2 | 二次复核：`sessions.close()` 抛出会跳过临时目录清理 | `close` 改为嵌套 try/finally，`rmSync` 始终执行 |
+| Minor | R4 | 二次复核：skill 写取消后「状态变为 cancelled」，实际 phase 回 `idle`，只显示「本轮已取消」 | 已改为 `turn.end(status=cancelled)` + phase 回到 idle |
 
-自查结论：未发现 Blocker / Major。独立 review 未完成，不能声称「已通过独立评审」。
+二轴独立 review 已执行：Spec reviewer 无 Blocker；Standards reviewer 两轮均无 Blocker / Major，第一轮 1 个条件性 Major、4 个 Minor、1 个 Nit，第二轮 3 个 Minor、1 个 Nit（SHA pin，保留）。修复后的二次独立复核：已完成。
 
 ## 复盘
 
 本次的人工纠正主要是命令可移植性：Windows 下 `spawnSync('pnpm.cmd')` 不生效，改用 `npm_execpath` + `process.execPath` 兜底。已编码进 `scripts/verify.ts`，不靠记忆。
-
-## 提交前复验（2026-11-30）
-
-```text
-命令：pnpm verify:full
-退出码：0
-摘要：typecheck 2.6s / lint 1.9s / test 6.3s / build 2.0s / smoke 1.3s
-测试：34 files / 308 tests passed
-smoke：health 200；sse ready, message.done, turn.end；replay true；sessions 1
-NOT RUN：CI 首跑；真实 provider 联调；独立 review
-```
 

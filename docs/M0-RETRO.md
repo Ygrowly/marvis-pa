@@ -306,7 +306,8 @@ flowchart TD
 | 10 分钟时间预算 100% 停止 | G4 | 未验证 |
 | `compaction/summary` 计账 | G4 | M2 未验证 |
 | Web 登录 → 会话 → SSE → 渲染 | G8 | 代码 + Testing Library 已实现；未学、未验 |
-| Docker / CI / 可观测 / 备份 / M1 验收 | M1 | 未实现 |
+| Docker / 可观测 / 备份 / M1 验收 | M1 | 未实现 |
+| CI（`verify:full`） | M1 | 已配置，首跑未跑 |
 | 多会话并发 / 同会话 steer | G2 / M1+ | 已记项目记忆，未实现 |
 
 ### 待核对正本

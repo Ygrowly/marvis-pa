@@ -15,12 +15,13 @@ const steps: Step[] = [
   ...(full
     ? [
         { label: 'build', args: ['build'] },
-        { label: 'smoke', args: ['exec', 'tsx', 'scripts/smoke.ts'] },
+        { label: 'smoke', args: ['smoke'] },
       ]
     : []),
 ];
 
 const results: Array<{ label: string; ms: number; status: number }> = [];
+let exitCode = 0;
 
 console.log(`verify:${mode}`);
 for (const step of steps) {
@@ -36,13 +37,16 @@ for (const step of steps) {
   results.push({ label: step.label, ms, status });
   if (status !== 0) {
     console.error(`\nverify:${mode} FAIL at ${step.label} (exit ${status})`);
-    printSummary();
-    process.exit(status);
+    exitCode = status;
+    break;
   }
 }
 
-console.log(`\nverify:${mode} PASS`);
+if (exitCode === 0) {
+  console.log(`\nverify:${mode} PASS`);
+}
 printSummary();
+process.exitCode = exitCode;
 
 function printSummary(): void {
   for (const result of results) {
@@ -54,8 +58,14 @@ function printSummary(): void {
 
 function pnpmInvocation(args: readonly string[]): { command: string; args: string[] } {
   const execPath = process.env.npm_execpath;
-  if (execPath !== undefined && execPath.length > 0) {
+  // pnpm exports its JS entrypoint here. A shell wrapper cannot run under
+  // process.execPath, so fall back to the package-manager command instead.
+  if (execPath !== undefined && /\.(?:cjs|mjs|js)$/i.test(execPath)) {
     return { command: process.execPath, args: [execPath, ...args] };
+  }
+  // Standalone pnpm is a native executable; spawn it directly.
+  if (execPath !== undefined && !/\.(?:cmd|bat|ps1)$/i.test(execPath)) {
+    return { command: execPath, args: [...args] };
   }
   if (process.platform === 'win32') {
     return {

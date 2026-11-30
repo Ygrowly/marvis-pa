@@ -19,10 +19,10 @@ pnpm gateway                       # 只起 gateway
 pnpm web                           # 只起 Web（/api 代理到 8787）
 ```
 
-- Web 开发地址：`http://127.0.0.1:5173`
+- Web 开发地址：`http://localhost:5173`（Vite 默认绑定 localhost；若显式设置 `server.host`，按配置访问）
 - 构建后：`pnpm build` → 重启 gateway → `http://127.0.0.1:8787`（gateway 启动时缓存 `index.html`）
 - CLI：`pnpm cli chat "你好"`；首次可能需要 `pnpm cli login`
-- 健康检查：`pnpm cli health` 或 `curl http://127.0.0.1:8787/api/v1/health`
+- 健康检查：`pnpm cli health` 或 `curl.exe http://127.0.0.1:8787/api/v1/health`
 
 ### 必需 / 常用 env
 
@@ -82,7 +82,7 @@ RPC 方法：
 - `chat.send` → `{turn_id,session_id}`；同 `client_msg_id` 重试返回 `replayed:true`
 - `chat.cancel` → `{cancelled,reason?}`
 
-SSE 事件名：`ready`、`resync`、`heartbeat`、`turn.start`、`message.done`、`tool.call`、`tool.result`、`session.title`、`budget.warning`、`budget.exceeded`、`error`、`turn.end`。
+SSE 事件名（规范见 `docs/modules/gateway.md`）：`ready`、`resync`、`heartbeat`、`turn.start`、`step.start`、`step.end`、`message.done`、`tool.call`、`tool.result`、`session.title`、`budget.warning`、`budget.exceeded`、`error`、`turn.end`。
 
 ### 3.2 CLI
 
@@ -102,10 +102,10 @@ SSE 事件名：`ready`、`resync`、`heartbeat`、`turn.start`、`message.done`
 
 | 功能 | 入口 | 成功信号 |
 |---|---|---|
-| 登录 | `/login`；`#password`；按钮「登录」 | 跳转 `/`；侧栏显示「密码模式」 |
+| 登录 | 未登录时任意 URL 直接渲染登录页；`#password`；按钮「登录」 | 登录后 URL 不变；侧栏显示「密码模式」 |
 | 本地模式 | `/` | 侧栏显示「本地模式」；无需登录 |
 | 发消息 | `#composer-input`；按钮「发送」或 Enter | 用户气泡；助手回复；`turn.end` 后输入恢复 |
-| 取消 | 运行中按钮「取消本轮」 | 状态变为 cancelled；输入恢复 |
+| 取消 | 运行中按钮「取消本轮」 | 显示「本轮已取消」，phase 回到 idle；SSE `turn.end(status=cancelled)` |
 | 会话列表 | 侧栏 `nav[aria-label="会话列表"]` | 显示会话标题 / 未命名会话 |
 | 新对话 | 按钮「新对话」 | 清空当前会话 |
 | 刷新恢复 | 刷新页面 | 历史消息仍在；不重复 |
@@ -113,7 +113,7 @@ SSE 事件名：`ready`、`resync`、`heartbeat`、`turn.start`、`message.done`
 
 ### 3.4 范围提醒
 
-- M0 实际范围：gateway / CLI / Web / 会话索引 / SSE / 预算；记忆、coach、调度、eval 未实现。
+- 当前实际范围（M1 进行中）：gateway / CLI / Web / 会话索引 / auth / SSE / 预算；记忆、coach、调度、eval 未实现。
 - 不要断言未实现的模块；不要把 `PLAN.md` 的目标当成现状。
 
 ## 4. 验证配方
@@ -139,7 +139,7 @@ pnpm cli history <session_id> --json
 
 Web：
 
-1. 打开 `http://127.0.0.1:5173`
+1. 打开 `http://localhost:5173`
 2. 发一条消息，等回复
 3. 刷新，确认历史还在
 4. 再发一条同会话消息，确认上下文延续
@@ -186,9 +186,9 @@ Web 证据：截图（登录后 / 回复后 / 刷新后）+ Network 里 `/api/v1
 | 401 `unauthorized` | CLI token / Web Cookie | `pnpm cli login`；密码模式重新登录 |
 | 403 `forbidden_origin` | 请求 Origin 不是 loopback | 用 `127.0.0.1` / `localhost`；不要用 LAN IP |
 | 403 `csrf_required` | Cookie 模式 POST 缺 `x-marvis-csrf: 1` | Web 客户端会自动带；手写 curl 时补 |
-| 409 `session_busy` | 同一会话已有 turn 在跑 | 等 `turn.end` 或取消 |
+| JSON-RPC `4090` `session_busy`（HTTP 200） | 同一会话已有 turn 在跑 | 等 `turn.end` 或取消 |
 | SSE 没有 `turn.end` | session_id、Last-Event-ID、gateway 日志 | 用 `?replay=all` 重连；看 `/api/v1/events` 状态码 |
-| Web 刷新丢历史 | JSONL 路径 / `DSH_HOME` | 确认 `data/dsh/sessions` 有文件；`session.history` 返回 200 |
+| Web 刷新丢历史 | JSONL 路径 / `DSH_HOME` | 确认 `data/dsh/sessions` 有文件；`session.history` 结果含 `messages` / `last_seq` |
 | `pnpm build` 后 Web 仍旧 | gateway 启动时缓存了 `index.html` | 重启 gateway |
 | 测试卡住 | dsh profile / provider | 单元测试不应依赖真实 provider；smoke 用 fake harness |
 

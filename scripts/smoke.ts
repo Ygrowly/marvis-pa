@@ -100,19 +100,28 @@ interface StreamReader {
   cancel(): Promise<void>;
 }
 
+interface SseStream {
+  readonly frames: Promise<SseFrame[]>;
+  cancel(): Promise<void>;
+}
+
 async function main(): Promise<void> {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'marvis-smoke-'));
-  const sessions = new SqliteSessionRepository(':memory:');
-  const app = createApp({
-    harness: fakeHarness(),
-    budget: fakeBudget(),
-    sessions,
-    webDist: null,
-    cancelDir: path.join(tmp, 'cancel'),
-    history: async () => ({ messages: [], lastSeq: null }),
-  });
+  let sessions: SqliteSessionRepository | undefined;
+  let stream: SseStream | undefined;
 
   try {
+    const repo = new SqliteSessionRepository(':memory:');
+    sessions = repo;
+    const app = createApp({
+      harness: fakeHarness(),
+      budget: fakeBudget(),
+      sessions: repo,
+      webDist: null,
+      cancelDir: path.join(tmp, 'cancel'),
+      history: async () => ({ messages: [], lastSeq: null }),
+    });
+
     const health = await app.request('/api/v1/health');
     assertEqual(health.status, 200, 'health status');
     const healthBody = (await health.json()) as Record<string, unknown>;
@@ -123,7 +132,10 @@ async function main(): Promise<void> {
 
     const events = await app.request(`/api/v1/events?session_id=${SESSION_ID}&replay=all`);
     assertEqual(events.status, 200, 'events status');
-    const framesPromise = readSseUntilTurnEnd(events, TIMEOUT_MS);
+    stream = readSseUntilTurnEnd(events, TIMEOUT_MS);
+    // If a later assertion fails before turn.end, this keeps the reader's
+    // eventual rejection from becoming an unhandled rejection.
+    void stream.frames.catch(() => {});
 
     const send = await rpc(app, 'chat.send', {
       text: 'hello',
@@ -134,7 +146,14 @@ async function main(): Promise<void> {
     const turnId = String(send.result.turn_id);
     assertEqual(send.result.session_id, SESSION_ID, 'chat.send session');
 
-    const frames = await framesPromise;
+    const frames = await stream.frames;
+    assert(
+      frames.some((frame) => frame.event === 'ready'),
+      'ready received',
+    );
+    const done = frames.find((frame) => frame.event === 'message.done');
+    assert(done !== undefined, 'message.done received');
+    assertEqual((done.data as Record<string, unknown>).text, 'echo:hello', 'message.done text');
     const end = frames.find((frame) => frame.event === 'turn.end');
     assert(end !== undefined, 'turn.end received');
     assertEqual((end.data as Record<string, unknown>).status, 'ok', 'turn.end status');
@@ -161,8 +180,14 @@ async function main(): Promise<void> {
     console.log(`  replay: ${String(replay.result.replayed)}`);
     console.log(`  sessions: ${listed.length}`);
   } finally {
-    await sessions.close();
-    rmSync(tmp, { recursive: true, force: true });
+    // Unblock a pending SSE read so a failed assertion exits without waiting
+    // for the read timeout.
+    await stream?.cancel();
+    try {
+      await sessions?.close();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   }
 }
 
@@ -180,10 +205,17 @@ async function rpc(
   return (await response.json()) as RpcResponse;
 }
 
-async function readSseUntilTurnEnd(response: Response, timeoutMs: number): Promise<SseFrame[]> {
+function readSseUntilTurnEnd(response: Response, timeoutMs: number): SseStream {
   const body = response.body;
   assert(body !== null, 'SSE body');
   const reader = body.getReader();
+  return {
+    frames: readFrames(reader, timeoutMs),
+    cancel: () => reader.cancel().catch(() => {}),
+  };
+}
+
+async function readFrames(reader: StreamReader, timeoutMs: number): Promise<SseFrame[]> {
   const decoder = new TextDecoder();
   const frames: SseFrame[] = [];
   const deadline = Date.now() + timeoutMs;

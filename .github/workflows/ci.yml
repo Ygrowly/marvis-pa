@@ -1,8 +1,12 @@
+# Repo config alone cannot block merges; enable branch protection for this job.
 name: ci
+
+permissions:
+  contents: read
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
 
 jobs:
