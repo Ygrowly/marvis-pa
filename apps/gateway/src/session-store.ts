@@ -92,12 +92,15 @@ interface SessionRow {
 
 const MAX_LIST_LIMIT = 500;
 
+export function resolveDataDir(): string {
+  return process.env.MARVIS_DATA_DIR ?? path.resolve(import.meta.dirname, '../../../data');
+}
+
 export function resolveDbPath(): string {
   if (process.env.MARVIS_DB_PATH) {
     return process.env.MARVIS_DB_PATH;
   }
-  const dataDir = process.env.MARVIS_DATA_DIR ?? path.resolve(import.meta.dirname, '../../../data');
-  return path.join(dataDir, 'marvis.db');
+  return path.join(resolveDataDir(), 'marvis.db');
 }
 
 export class SqliteSessionRepository implements SessionRepository {

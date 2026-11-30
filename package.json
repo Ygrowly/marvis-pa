@@ -20,7 +20,8 @@
     "format": "biome format --write .",
     "verify:fast": "tsx scripts/verify.ts --fast",
     "verify:full": "tsx scripts/verify.ts --full",
-    "smoke": "tsx scripts/smoke.ts"
+    "smoke": "tsx scripts/smoke.ts",
+    "restore": "tsx scripts/restore.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",

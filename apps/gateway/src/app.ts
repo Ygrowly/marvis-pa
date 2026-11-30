@@ -13,6 +13,7 @@ import {
   type AuthVariables,
   createLocalAuthService,
 } from './auth.js';
+import type { BackupStatus } from './backup.js';
 import { BudgetLedger, type ChatBudget } from './budget.js';
 import { resolveCancelDir } from './cancel.js';
 import { SessionEventBus } from './event-bus.js';
@@ -45,6 +46,8 @@ type AppOptions = {
   dshHome?: string;
   history?: SessionHistoryReader;
   logger?: Logger;
+  /** Optional so tests / API-only setups can omit the backup runner. */
+  backupStatus?: () => BackupStatus;
   /** Built Vite output; `null` disables static hosting (tests / API-only). */
   webDist?: string | null;
 };
@@ -175,8 +178,10 @@ export function createApp(options: AppOptions = {}) {
   });
 
   app.get('/api/v1/health', async (c) => {
+    const backup = options.backupStatus?.();
+    const backupField = backup === undefined ? {} : { backup: backup.state };
     if (sessions === undefined) {
-      return c.json({ ok: true, service: 'marvis-gateway', version: '0.0.0' });
+      return c.json({ ok: true, service: 'marvis-gateway', version: '0.0.0', ...backupField });
     }
     try {
       await sessions.countSessions();
@@ -185,9 +190,13 @@ export function createApp(options: AppOptions = {}) {
         service: 'marvis-gateway',
         version: '0.0.0',
         db: 'ok',
+        ...backupField,
       });
     } catch {
-      return c.json({ ok: false, service: 'marvis-gateway', version: '0.0.0', db: 'error' }, 503);
+      return c.json(
+        { ok: false, service: 'marvis-gateway', version: '0.0.0', db: 'error', ...backupField },
+        503,
+      );
     }
   });
 
