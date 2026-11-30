@@ -44,7 +44,7 @@
 - 本次是工具 / 流程改动，不涉及记忆、掌握度、coach、调度、评测等关键路径。
 - 主人需过目：`scripts/smoke.ts` 的断言是否真的证明了主流程；`ci.yml` 的 Node / pnpm 版本是否与本地一致。
 
-## 证据（2026-11-30 提交前复验）
+## 证据（2026-11-30 提交与 CI 首跑）
 
 ```text
 命令：pnpm verify:full
@@ -55,6 +55,15 @@ smoke：health 200；sse ready, message.done, turn.end；replay true；sessions 
 Node：pnpm exec node -v = v24.22.3（与 ci.yml / package.json engines 一致）
 ```
 
+CI（首个 push：`e54a35a`）：
+
+```text
+run 46342444919 → success
+2026-11-30T02:41:34Z → 02:42:05Z（约 31s；verify job 29s）
+已知告警：checkout@v4 / setup-node@v4 / pnpm-action-setup@v4 仍以 Node 20 为目标，
+GitHub 已强制其运行在 Node 24；不影响结论，后续可升级 action 版本。
+```
+
 真实 provider（隔离 DB + 临时 workspace，测试会话已清理）：
 
 ```text
@@ -63,7 +72,7 @@ pnpm cli chat --session session-3e9fd87b... "我上一条让你回复哪四个�
 pnpm cli history session-3e9fd87b... --json                        → 4 条消息，last_seq 20
 ```
 
-NOT RUN：CI 首跑；GitHub branch protection 配置；standalone pnpm（非 corepack / action-setup 场景）。
+NOT RUN：GitHub branch protection 配置；standalone pnpm（非 corepack / action-setup 场景）。
 
 ## Review findings
 
