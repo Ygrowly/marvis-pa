@@ -49,7 +49,7 @@
 ```text
 命令：pnpm verify:full
 退出码：0
-摘要：typecheck 2.3s / lint 1.1s / test 6.2s / build 1.8s / smoke 1.2s
+摘要：typecheck 3.0s / lint 2.5s / test 6.1s / build 1.3s / smoke 0.9s
 测试：34 files / 308 tests passed
 smoke：health 200；sse ready, message.done, turn.end；replay true；sessions 1
 Node：pnpm exec node -v = v24.22.3（与 ci.yml / package.json engines 一致）
@@ -64,15 +64,21 @@ run 46342444919 → success
 GitHub 已强制其运行在 Node 24；不影响结论，后续可升级 action 版本。
 ```
 
-真实 provider（隔离 DB + 临时 workspace，测试会话已清理）：
+真实 provider 端到端（2026-11-30，隔离 data / DB / workspace，复制 dsh profiles；端口 8896；测试数据已清理）：
 
 ```text
-pnpm cli chat "只回复四个字：联通成功"                              → 联通成功, exit 0, 7s
-pnpm cli chat --session session-3e9fd87b... "我上一条让你回复哪四个字？" → 联通成功, exit 0, 4s
-pnpm cli history session-3e9fd87b... --json                        → 4 条消息，last_seq 20
+health 200
+chat "Reply with exactly: LINK OK"                      → LINK OK, exit 0
+sessions                                                 → 1 条
+history                                                  → 2 条消息，last_seq 12
+重启 gateway                                             → health 200
+history                                                  → 仍 2 条消息（JSONL 持久化）
+同会话 chat "What did I ask you to reply...?"            → 正确复述 LINK OK, exit 0
+history                                                  → 4 条消息，last_seq 22
+GET /                                                    → 200, 451 bytes, 含 id="root" 与 /assets/index-
 ```
 
-NOT RUN：GitHub branch protection 配置；standalone pnpm（非 corepack / action-setup 场景）。
+NOT RUN：浏览器 UI 自动化（无 Playwright）；取消本轮 E2E；密码模式登录 E2E；GitHub branch protection 配置；standalone pnpm（非 corepack / action-setup 场景）。
 
 ## Review findings
 
@@ -91,8 +97,9 @@ NOT RUN：GitHub branch protection 配置；standalone pnpm（非 corepack / act
 | Minor | R2 | 二次复核：smoke 早期断言失败时，SSE reader 仍等 5s 超时才退出 | 已暴露 `cancel()` 并在 finally 调用，立即解除挂起读 |
 | Minor | R2 | 二次复核：`sessions.close()` 抛出会跳过临时目录清理 | `close` 改为嵌套 try/finally，`rmSync` 始终执行 |
 | Minor | R4 | 二次复核：skill 写取消后「状态变为 cancelled」，实际 phase 回 `idle`，只显示「本轮已取消」 | 已改为 `turn.end(status=cancelled)` + phase 回到 idle |
+| Major | R4 | 端到端复验：skill 让把 `DSH_HOME` 设为新的空目录；缺少 `profiles/sdk-minimal/cordis.patch.yml`，真实 provider 报 `no adapter registered for provider "opencode-go"` | 已补 profiles 复制步骤、数据位置说明和故障表；复制后对话 / 重启 / 上下文复验通过 |
 
-二轴独立 review 已执行：Spec reviewer 无 Blocker；Standards reviewer 两轮均无 Blocker / Major，第一轮 1 个条件性 Major、4 个 Minor、1 个 Nit，第二轮 3 个 Minor、1 个 Nit（SHA pin，保留）。修复后的二次独立复核：已完成。
+二轴独立 review 已执行：Spec reviewer 无 Blocker；Standards reviewer 两轮均无 Blocker / Major，第一轮 1 个条件性 Major、4 个 Minor、1 个 Nit，第二轮 3 个 Minor、1 个 Nit（SHA pin，保留）。修复后的二次独立复核：已完成。端到端复验另发现 1 个 R4 Major（隔离 DSH_HOME 丢 profile），已修复并复验。
 
 ## 复盘
 

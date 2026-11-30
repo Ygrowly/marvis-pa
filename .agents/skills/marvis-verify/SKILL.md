@@ -46,15 +46,24 @@ pnpm web                           # 只起 Web（/api 代理到 8787）
 $tmp = Join-Path $env:TEMP "marvis-verify-$(Get-Random)"
 $env:MARVIS_DATA_DIR = $tmp
 $env:MARVIS_DB_PATH = Join-Path $tmp "marvis.db"
-$env:DSH_HOME = Join-Path $tmp "dsh"
+
+# 新的 DSH_HOME 没有项目 profile，真实 provider 对话会报
+# no adapter registered for provider "opencode-go"。
+# 复制 profiles（含 cordis.patch.yml）后再指向它。
+$dshHome = Join-Path $tmp "dsh"
+New-Item -ItemType Directory -Force -Path $dshHome | Out-Null
+robocopy .\data\dsh\profiles (Join-Path $dshHome "profiles") /E /NFL /NDL /NJH /NJS /NP
+if ($LASTEXITCODE -ge 8) { throw "profile copy failed: $LASTEXITCODE" }
+$env:DSH_HOME = $dshHome
 ```
 
-不要用生产数据做验证；不要提交 `data/`。
+只验证 HTTP / Web、不发消息时可以不复制 profiles；一旦要跑真实 provider 对话就必须复制。不要用生产数据做验证；不要提交 `data/`。
 
 ## 2. 数据位置
 
 | 数据 | 位置 | 说明 |
 |---|---|---|
+| dsh profiles | `data/dsh/profiles` | provider / 插件配置；新 `DSH_HOME` 必须复制，否则真实对话报 `no adapter registered` |
 | JSONL 事件日志 | `data/dsh/sessions/**` | 真相；回放 / 历史 / 预算都读它 |
 | SQLite 投影 | `data/marvis.db` | 会话索引、用量 |
 | 预算 directive | `data/dsh/budget/directives/` | 每轮写入 |
@@ -183,6 +192,7 @@ Web 证据：截图（登录后 / 回复后 / 刷新后）+ Network 里 `/api/v1
 | 现象 | 先查 | 处理 |
 |---|---|---|
 | 502 `harness_error` | `OPENCODE_API_KEY` / provider 配置 | 设 key；看 gateway 日志里的 env 名 |
+| `no adapter registered for provider "opencode-go"` | `DSH_HOME` 是否是新的空目录 | 新目录缺少 `profiles/sdk-minimal/cordis.patch.yml`；按「隔离测试数据」复制 `data/dsh/profiles`，或改用默认 `DSH_HOME` |
 | 401 `unauthorized` | CLI token / Web Cookie | `pnpm cli login`；密码模式重新登录 |
 | 403 `forbidden_origin` | 请求 Origin 不是 loopback | 用 `127.0.0.1` / `localhost`；不要用 LAN IP |
 | 403 `csrf_required` | Cookie 模式 POST 缺 `x-marvis-csrf: 1` | Web 客户端会自动带；手写 curl 时补 |
