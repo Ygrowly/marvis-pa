@@ -52,7 +52,7 @@
 - [x] `apps/web`：React + Vite SPA——登录（远程）、会话、聊天、SSE（M1-3）
 - [ ] `apps/web`：今日计划 / 晚三对照 / 周检入口随 proactive / coach 模块接入；PWA 后补
 - [x] Dockerfile + docker-compose（app；Caddy 留 M1.5）；数据卷本地优先；本地 E2E：密码登录 / 真实对话 / 重启持久化通过
-- [ ] GitHub Actions：lint → test → build → Docker build；云部署留到 M1.5（`docker` job 已加，待推送首跑）
+- [x] GitHub Actions：lint → test → build → Docker build；云部署留到 M1.5（`verify` + `docker` job 首跑通过）
 - [ ] 基础可观测：pino 请求日志 + `/health` + 用量统计（tokens/成本每日汇总）
 - [ ] **备份**：SQLite + JSONL 每日打包到数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`），含恢复脚本；云上后再加 Turso 导出
 - [ ] 推送通道抽象接口预留（CLI/Web inbox；IM adapter v1.x）
