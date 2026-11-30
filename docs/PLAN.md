@@ -55,9 +55,9 @@
 - [x] GitHub Actions：lint → test → build → Docker build；云部署留到 M1.5（`verify` + `docker` job 首跑通过）
 - [x] 基础可观测：pino 请求日志 + `/health` + `/api/v1/usage`（tokens 每日重算；无价格源，cost 恒 NULL）——本地 `verify:full` 与 PR #2 CI `verify` + `docker` 通过
 - [x] **备份**：SQLite + JSONL 每日打包到数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`），含恢复脚本；云上后再加 Turso 导出——gateway 启动 + 每小时检查；`VACUUM INTO` + tar；保留 7 日 + 4 周；`pnpm restore`；本地与容器 E2E、PR #3 CI `verify` + `docker` 通过
-- [ ] 推送通道抽象接口预留（CLI/Web inbox；IM adapter v1.x）
+- [ ] 推送通道抽象接口预留（CLI/Web inbox；IM adapter v1.x）——随 M3 inbox，不阻塞 M1 验收①–⑤
 
-**验收**：① 本地 `docker compose up` 一键启动；② CLI 与 Web 都能对话、刷新/重连可续；③ 容器重启后会话不丢（事件日志在卷里）；④ Tailscale/Caddy 下手机可打开 Web；⑤ `git push` 后 CI 通过。
+**验收**：① 本地 `docker compose up` 一键启动；② CLI 与 Web 都能对话、刷新/重连可续；③ 容器重启后会话不丢（事件日志在卷里）；④ Tailscale/Caddy 下手机可打开 Web；⑤ `git push` 后 CI 通过。状态（2026-11-30）：①③⑤通过；② CLI 通过、Web 真实浏览器 NOT RUN；④ NOT RUN。证据、坑与面试问答见 [`M1-RETRO.md`](M1-RETRO.md)；M1 未宣布完成。
 
 **教材**：云原生 PDF 全链路（容器化/CI-CD/健康检查/配置外置四判断）、Goose（系统级 Agent 架构参考，读不抄）。
 
