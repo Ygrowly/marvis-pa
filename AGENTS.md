@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > 跨工具（Claude Code / Codex / Cursor）的仓库约定，单一源。Claude 的补充规则放 `CLAUDE.md` 并 `@AGENTS.md` 导入。
-> 现状：M0 骨架验收已过；M1 进行中——M1-0 存储 / 索引、M1-1 API + auth、M1-2 CLI、M1-3 Web、M1-4 Docker 本地一键启动、M1-5 基础可观测（pino 请求日志 + `/api/v1/usage`）、M1-6 备份（每日归档 + `pnpm restore`）已完成（M1-5 PR #2 已合并；M1-6 PR #3 的 `verify` + `docker` CI 通过，待合并）；M1 验收待做。compaction 属 M2，未验证。
+> 现状：M0 骨架验收已过；M1-0 … M1-6 已合并（PR #1–#3，CI `verify` + `docker` 全绿）；M1 验收 ①③⑤ 通过，② CLI 通过 / Web 真实浏览器 NOT RUN，④ Tailscale/Caddy NOT RUN，M1 未宣布完成。复盘见 `docs/M1-RETRO.md`。compaction 属 M2，未验证。
 
 ## 语言
 
