@@ -323,8 +323,8 @@ usage_daily (
 - 生产：`docker compose up -d --build`；`app` 容器；数据卷 `E:\marvis-data:/data`（Windows），workspace 卷 `E:\marvis-workspace:/workspace`；端口只发布到 `127.0.0.1:8787`。容器内 `HOST=0.0.0.0`，但 `AUTH_MODE=password`（`AUTH_SECRET` / `AUTH_PASSWORD_HASH` 由 `.env` 经 `env_file` 注入），不新增 local 豁免。`AUTH_COOKIE_SECURE=false` 只用于本地 HTTP。
 - 容器 profile：镜像内 `/opt/dsh-profile` 是 `sdk-minimal` 模板；entrypoint 在 `/data/dsh/profiles/sdk-minimal` 不存在时播种 `package.json` / `pnpm-workspace.yaml` / `cordis.yml` / `cordis.patch.yml`，并把 `node_modules` 软链到 `/opt/dsh-profile/node_modules`（不整目录复制，升级镜像时依赖自动跟随）。已有 profile 不覆盖，避免升级时丢用户配置。
 - 访问：`http://127.0.0.1:8787`；手机 / 另一台机器用 Tailscale；不映射公网端口。
-- 备份：每日 `VACUUM INTO` SQLite + tar `sessions/` + 配置（不含密钥）→ 数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`）；保留 7 日 + 4 周。
-- 恢复：`scripts/restore.sh`；每季度演练一次；备份文件含个人信息，放本地 E 盘 / 加密盘。
+- 备份：gateway 启动 + 每小时检查；当天 `daily-YYYY-MM-DD.tar.gz` 已存在则跳过（重启幂等）。内容：`VACUUM INTO` SQLite 快照 + `dsh/sessions` + `dsh/marvis` + profile 配置 allowlist + `manifest.json`；不复制 `.credentials.yaml` / `.env*` / `*.key` / `*.pem` / `node_modules`。输出到数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`）；保留最近 7 个 daily + 最近 4 个 ISO 周各最早一个；失败记日志、每小时 tick 重试，连续 2 次失败 `/health` 标 `backup:"degraded"`（顶层 `ok` 仍只反映 DB）。「日」按进程时区（容器由 compose 注入 `TZ`）。
+- 恢复：`pnpm restore <backup.tar.gz> --yes`（先停 gateway；健康端点有任何 HTTP 响应时拒绝执行，`--force` 跳过探测）；db 存在时先做 `pre-restore-*` 备份（不触发保留清理），再把 DB / sessions / marvis / profile 配置换成归档内容；旧数据留 `.pre-restore-<ts>` 副本。备份含个人信息，放本地 E 盘 / 加密盘；每季度演练一次。
 
 ### 7.2 云（M1.5+，可选）
 
@@ -360,13 +360,13 @@ usage_daily (
 
 - 日志：pino JSON 到 stdout（`LOG_LEVEL`，默认 info；测试默认 silent）；每个请求一行：`request_id`、method、path（不含 query）、status、duration_ms，鉴权后附 `auth_mode` / `auth_aud` / `auth_via`；响应回写 `x-request-id`。不记正文 / header / 密钥；pino redact 覆盖根级与四层嵌套内的 password / token / authorization / cookie / `AUTH_SECRET` / `AUTH_PASSWORD_HASH`；`err` 走白名单序列化（type / message / stack / code / cause），HTTP 客户端错误的 `config` / `request` 不落日志。
 - 错误：结构化错误码 + request_id；未捕获异常由 `onError` 记 stack 到日志，客户端只收 `{error:"internal_error", request_id}`。
-- 健康：`/api/v1/health` 只返回 ok / 版本 / DB；dsh 主动探测延后。
+- 健康：`/api/v1/health` 只返回 ok / 版本 / DB；备份连续 2 次失败附 `backup:"degraded"`；dsh 主动探测延后。
 - 用量：`GET /api/v1/usage?days=N`（1–90，默认 7，需鉴权）每次从 dsh 事件日志重算窗口内 `usage_daily`（先删后写，异步读取，不阻塞 SSE），返回每日 `requests / input_tokens / output_tokens / cost_usd` 与 totals；`requests` = 带 usage 的计费事件数；`input_tokens + output_tokens` = 预算账本 `billedTokens`（`totalTokens` 优先，cache read / write 归入 input）；`cost_usd` 恒 `NULL`（无可信价格源，不估）。「日」按进程时区切分：本地开发用系统时区，容器由 compose 注入 `TZ`（默认 `Asia/Shanghai`）。
 - 故障：
   - dsh 崩溃：gateway 捕获，SSE 发 `error` 并关闭；日志在，重启恢复；客户端重连。
   - SSE 断：心跳 + `Last-Event-ID` 重放；缺口 `resync`。
   - SQLite 锁：WAL + `busy_timeout`；单写者；长事务拆小。
-  - 备份失败：日志 + 次日重试；连续失败在 `/health` 标 degraded。
+  - 备份失败：日志 + 每小时 tick 重试；连续 2 次失败 `/health` 标 `backup:"degraded"`（不判死进程）。
   - 密钥轮换：`AUTH_SECRET` 换 → 所有 JWT 失效；CLI 重新登录。
 - 不引入 Prometheus / Grafana / Sentry v1；OTel / Langfuse 只在 M4 评估旁路。
 
@@ -419,6 +419,7 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-11-30：v0.21，M1-6 备份：gateway 启动 + 每小时检查，每天一个 `daily-YYYY-MM-DD.tar.gz`（重启幂等）；内容为 `VACUUM INTO` 只读快照 + `dsh/sessions` + `dsh/marvis` + profile 配置 allowlist + `manifest.json`，明确排除 `.credentials.yaml` / `.env*` / `*.key` / `*.pem` / `node_modules`；归档先写临时名再 rename；保留 7 日 + 4 个 ISO 周代表；连续 2 次失败 `/health` 标 `backup:"degraded"`；新增 `pnpm restore <archive> --yes`（pre-restore 备份不触发清理、同卷临时名交换、旧数据 `.pre-restore-<ts>`，健康端点有响应时拒绝）。验证：typecheck、lint、331 tests、`verify:full`；临时 gateway 与容器 E2E 均自动备份并完成宿主机恢复往返（review 修复后复跑）。
 - 2026-11-30：v0.20，M1-5 基础可观测：pino JSON 请求日志（request_id / status / duration / auth 元数据；redact 覆盖四层嵌套密钥，`err` 白名单序列化丢弃 HTTP `config` / `request`）；`onError` 记录 5xx stack 并返回 request_id；`/api/v1/usage?days=N` 从 dsh 日志异步重算 `usage_daily`（`totalTokens` 优先，与预算 `billedTokens` 对齐），`cost_usd` 恒 NULL；容器注入 `TZ`（默认 Asia/Shanghai）固定「日」边界；新增 `logger.ts` / `usage.ts` 与对应测试。验证：typecheck、lint、324 tests、smoke、临时 gateway 实跑；PR #2 CI `verify` + `docker` 通过。
 - 2026-11-30：v0.19，M1-4 Docker 本地一键启动：多阶段 `Dockerfile`（runtime 非 root）；`compose.yaml` 只发布 `127.0.0.1:8787`，`/data` 与 `/workspace` 独立 bind mount，`AUTH_MODE=password`；entrypoint 播种 dsh profile 配置并软链 `node_modules`，避免在 bind mount 上复制大目录；`AUTH_PASSWORD_HASH` 在 `env_file` 中必须用单引号防 Compose 插值；`hash-password.ts` 剥离 PowerShell 管道带来的 BOM；CI 增加 `docker` build job。真实容器 E2E：密码登录、真实 provider 对话、`restart` 后 history 不变、Web 200。
 - 2026-11-30：v0.18，Web 组件 / 集成测试：新增 `jsdom` + `@testing-library/react` + `@testing-library/user-event`（root devDependencies，运行时零影响）；覆盖 LoginScreen / Sidebar / Composer 交互与 `App` 的登录、会话恢复、发送、取消、SSE `resync`；fake `EventSource` 推帧。`vitest.config.ts` 纳入 `*.test.tsx` 并加载 `test-setup.ts`（补 jsdom 缺失的 `scrollIntoView`）。验证：typecheck、lint、308 tests、`vite build`。
