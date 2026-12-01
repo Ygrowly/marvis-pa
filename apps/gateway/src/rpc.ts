@@ -1,6 +1,8 @@
 import { isRecord, RPC_ERROR_CODES } from '@marvis/shared';
 import { BudgetExtraError, type ExtraBudget } from './budget.js';
 import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
+import { handleMemoryRpc } from './memory-rpc.js';
+import type { SqliteMemoryRepository } from './memory-store.js';
 import {
   DEFAULT_HISTORY_LIMIT,
   MAX_HISTORY_LIMIT,
@@ -53,6 +55,7 @@ export interface RpcDependencies {
   readonly sessions?: SessionRepository;
   readonly chat?: ChatService;
   readonly history?: SessionHistoryReader;
+  readonly memory?: SqliteMemoryRepository;
 }
 
 /**
@@ -95,6 +98,18 @@ export async function handleRpc(
       return chatSend(id, body.params, dependencies.chat);
     case 'chat.cancel':
       return chatCancel(id, body.params, dependencies.chat);
+    case 'memory.list':
+    case 'memory.get':
+    case 'memory.search':
+    case 'memory.confirm':
+    case 'memory.reject':
+    case 'memory.archive':
+    case 'memory.forget':
+    case 'memory.supersede':
+    case 'memory.pin':
+    case 'memory.unpin':
+    case 'memory.update':
+      return handleMemoryRpc(body.method, id, body.params, dependencies.memory);
     default:
       return failure(id, RPC_ERROR_CODES.methodNotFound, 'Method not found');
   }

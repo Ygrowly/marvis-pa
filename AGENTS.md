@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > 跨工具（Claude Code / Codex / Cursor）的仓库约定，单一源。Claude 的补充规则放 `CLAUDE.md` 并 `@AGENTS.md` 导入。
-> 现状：M0 骨架验收已过；M1-0 … M1-6 已合并（PR #1–#4，CI `verify` + `docker` 全绿）；M1 验收 ①③⑤ 通过，② CLI 通过 / Web 真实浏览器 NOT RUN，④ Tailscale/Caddy 按主人决定暂存至 M1.5（2026-11-30）。M2 已开工：M2-0 store 层 + M2-1 治理层完成（schema v3：scope / authority / pinned / rejected-value tombstone / append-only audit；`user_stated` 直接 active、`inferred` 偏好/流程人工确认、低价值候选 30 天归档；56 例 store/db 单测），RPC / CLI / extract / inject 未做。复盘见 `docs/M1-RETRO.md`；compaction 属 M2，未验证。
+> 现状：M0 骨架验收已过；M1-0 … M1-6 已合并（PR #1–#4，CI `verify` + `docker` 全绿）；M1 验收 ①③⑤ 通过，② CLI 通过 / Web 真实浏览器 NOT RUN，④ Tailscale/Caddy 按主人决定暂存至 M1.5（2026-11-30）。M2 已开工：M2-0 store 层 + M2-1 治理层完成（schema v3：scope / authority / pinned / rejected-value tombstone / append-only audit；`user_stated` 直接 active、`inferred` 偏好/流程人工确认、低价值候选 30 天归档；57 例 store/db 单测；M2-1b 已加 `memory.*` RPC + CLI 审核命令），extract / inject 未做。复盘见 `docs/M1-RETRO.md`；compaction 属 M2，未验证。
 
 ## 语言
 

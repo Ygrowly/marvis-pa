@@ -983,6 +983,16 @@ describe('governance', () => {
     expect((await store.archive(created.id, { actor: 'user' })).status).toBe('archived');
   });
 
+  it('caps pinned memories at 20', async () => {
+    for (let index = 0; index < 20; index += 1) {
+      const created = await activeMemory({ content: `契约 ${index}` });
+      await store.pin(created.id, { actor: 'user' });
+    }
+    const extra = await activeMemory({ content: '第 21 条契约' });
+
+    await expect(store.pin(extra.id, { actor: 'user' })).rejects.toBeInstanceOf(MemoryStateError);
+  });
+
   it('audits mutations and keeps the audit append-only', async () => {
     const created = await store.create(input());
     await store.confirm(created.id, { actor: 'user' });

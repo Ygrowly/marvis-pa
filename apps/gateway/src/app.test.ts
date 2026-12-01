@@ -2,13 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { HarnessNotification } from '@deepseek-ai/dsh-sdk-client';
+import { RPC_ERROR_CODES } from '@marvis/shared';
 import { describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { type AuthService, createAuthService, hashPassword } from './auth.js';
 import type { BudgetDirective, ChatBudget } from './budget.js';
+import { openGatewayDatabase } from './db.js';
 import { SessionEventBus } from './event-bus.js';
 import type { ChatHarness } from './harness.js';
 import type { Logger } from './logger.js';
+import { SqliteMemoryRepository } from './memory-store.js';
 import { SqliteSessionRepository } from './session-store.js';
 import { TurnRegistry } from './turn-registry.js';
 import { localDayKey } from './usage.js';
@@ -249,6 +252,64 @@ describe('gateway app', () => {
         messages: [{ role: 'user', text: 'hello', seq: 2, time: 1_002 }],
         last_seq: 4,
       },
+    });
+  });
+
+  it('serves memory.list over JSON-RPC', async () => {
+    const db = openGatewayDatabase(':memory:');
+    const memory = new SqliteMemoryRepository(db);
+    try {
+      await memory.create({
+        kind: 'preference',
+        content: '面试时不喜欢被问八股',
+        origin: 'inferred',
+        importance: 6,
+        evidence: [{ sourceRef: 'evt-1', observedAt: '2026-11-20', sessionRef: 'session-a' }],
+      });
+      const res = await createApp({ budget: fakeBudget(), memory }).request('/api/v1/rpc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'req-memory',
+          method: 'memory.list',
+          params: { status: 'candidate' },
+        }),
+      });
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toMatchObject({
+        jsonrpc: '2.0',
+        id: 'req-memory',
+        result: {
+          memories: [
+            {
+              kind: 'preference',
+              content: '面试时不喜欢被问八股',
+              status: 'candidate',
+              scope_type: 'user',
+              scope_id: 'owner',
+            },
+          ],
+        },
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('returns memory_unavailable when the app has no memory store', async () => {
+    const res = await createApp({ budget: fakeBudget() }).request('/api/v1/rpc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'req-memory-missing',
+        method: 'memory.list',
+        params: {},
+      }),
+    });
+    await expect(res.json()).resolves.toMatchObject({
+      error: { code: RPC_ERROR_CODES.memoryUnavailable },
     });
   });
 

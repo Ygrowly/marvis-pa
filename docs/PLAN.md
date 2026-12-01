@@ -86,9 +86,9 @@
 
 **目标**：主讲点。四类记忆跑通「提取 → 存储 → 注入 → 度量」全闭环。
 
-> 进度（2026-12-01）：M2-0 store 层 + M2-1 治理层完成——`marvis.db` v3 迁移（scope / authority / pinned / rejected-value tombstone / append-only audit）；转正分层：`user_stated` 直接 active，`inferred` preference/procedure 人工确认，`inferred` fact/event 证据转正；低价值候选 30 天自动归档；导出 schema v2（带 scope / authority / pinned）；56 例 store/db 单测，`verify:full` PASS（40 files / 388 tests）；独立 review 9 条 + 转正分层 5 条问题已修复。RPC / CLI / extract / inject 未做。事件日志口径已按 M2-1 决议修订（DOMAIN #2）：记忆状态以 DB + audit 为准。
+> 进度（2026-12-01）：M2-0 store 层 + M2-1 治理层完成——`marvis.db` v3 迁移（scope / authority / pinned / rejected-value tombstone / append-only audit）；转正分层：`user_stated` 直接 active，`inferred` preference/procedure 人工确认，`inferred` fact/event 证据转正；低价值候选 30 天自动归档；导出 schema v2（带 scope / authority / pinned）；57 例 store/db 单测；M2-1b `memory.*` RPC + CLI 审核命令完成（42 files / 412 tests）；独立 review 9 条 + 转正分层 5 条 + M2-1b 5 条问题已修复。RPC / CLI 已做，extract / inject 未做。事件日志口径已按 M2-1 决议修订（DOMAIN #2）：记忆状态以 DB + audit 为准。
 
-- [ ] `memory-store` / `memory-extract` / `memory-inject`：四类记忆、candidate + evidence、FTS5 检索、session_end + 手动 + 补跑、分场景预算；设计见 [`modules/memory-store.md`](modules/memory-store.md)、[`modules/memory-extract.md`](modules/memory-extract.md)、[`modules/memory-inject.md`](modules/memory-inject.md)——store + 治理层完成，RPC / CLI / extract / inject 待做
+- [ ] `memory-store` / `memory-extract` / `memory-inject`：四类记忆、candidate + evidence、FTS5 检索、session_end + 手动 + 补跑、分场景预算；设计见 [`modules/memory-store.md`](modules/memory-store.md)、[`modules/memory-extract.md`](modules/memory-extract.md)、[`modules/memory-inject.md`](modules/memory-inject.md)——store + 治理层 + RPC / CLI 完成，extract / inject 待做
 - [ ] `mastery`：K0–K4 + 断点 + 证据；闭卷才算掌握；设计见 [`modules/mastery.md`](modules/mastery.md)
 - [ ] `coach-goals`（M2 后半）：目标录入 / 现状盘点 / 障碍 / 策略；设计见 [`modules/coach-goals.md`](modules/coach-goals.md)
 - [ ] `profile-serve` 延后 v1.x：边界已定，实现细节上云前再定；见 [`modules/gateway.md`](modules/gateway.md) §10；M2 不占时间

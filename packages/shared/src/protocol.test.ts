@@ -28,6 +28,11 @@ describe('protocol helpers', () => {
     expect(rpcErrorKind(RPC_ERROR_CODES.sessionBusy)).toBe('session_busy');
     expect(rpcErrorKind(RPC_ERROR_CODES.sessionNotFound)).toBe('session_not_found');
     expect(rpcErrorKind(RPC_ERROR_CODES.clientMsgInUse)).toBe('client_msg_id_in_use');
+    expect(rpcErrorKind(RPC_ERROR_CODES.memoryUnavailable)).toBe('memory_unavailable');
+    expect(rpcErrorKind(RPC_ERROR_CODES.memoryNotFound)).toBe('memory_not_found');
+    expect(rpcErrorKind(RPC_ERROR_CODES.memoryState)).toBe('memory_state');
+    expect(rpcErrorKind(RPC_ERROR_CODES.memoryPermission)).toBe('memory_permission');
+    expect(rpcErrorKind(RPC_ERROR_CODES.memoryRejected)).toBe('memory_rejected');
     expect(rpcErrorKind(RPC_ERROR_CODES.invalidParams)).toBe('invalid_params');
     expect(rpcErrorKind(9999)).toBe('unknown');
   });

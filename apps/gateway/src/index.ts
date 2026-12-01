@@ -6,6 +6,7 @@ import { BackupRunner } from './backup.js';
 import { openGatewayDatabase } from './db.js';
 import { createHarness, resolveDshHome } from './harness.js';
 import { createLogger } from './logger.js';
+import { SqliteMemoryRepository } from './memory-store.js';
 import { indexTurnEvents, reconcileSessionIndex } from './session-index.js';
 import { resolveDataDir, resolveDbPath, SqliteSessionRepository } from './session-store.js';
 
@@ -43,6 +44,7 @@ if (auth.mode === 'local' && !isLoopbackHost(hostname)) {
 
 const db = openGatewayDatabase(resolveDbPath());
 const sessions = new SqliteSessionRepository(db);
+const memory = new SqliteMemoryRepository(db);
 const indexed = await reconcileSessionIndex(sessions, resolveDshHome());
 if (indexed.scanned > 0 || indexed.archived > 0 || indexed.skipped > 0) {
   logger.info({ ...indexed }, 'session index reconciled');
@@ -58,6 +60,7 @@ const backup = new BackupRunner({
 const app = createApp({
   harness,
   sessions,
+  memory,
   auth,
   logger,
   onTurnEvents: (sessionId, events) => indexTurnEvents(sessions, sessionId, events),

@@ -19,6 +19,7 @@ import {
   resolveConfigPath,
   resolveEffectiveConfig,
 } from './config.js';
+import { memoryUsage, parseMemoryArgs, runMemory } from './memory.js';
 import { formatReplaySummary, replaySession } from './replay.js';
 import { promptPassword } from './secret.js';
 
@@ -221,6 +222,14 @@ async function dispatch(
       }
       return runCancel(client, rest[0], io);
     }
+    case 'memory': {
+      const command = parseMemoryArgs(rest);
+      if (typeof command === 'string') {
+        io.err(command);
+        return 2;
+      }
+      return runMemory(client, command, io);
+    }
     case 'health': {
       if (rest.length > 0) {
         io.err('usage: marvis health');
@@ -389,6 +398,8 @@ function commandUsage(command: string): string {
       return 'usage: marvis history <session_id> [--limit <n>] [--json]';
     case 'cancel':
       return 'usage: marvis cancel <turn_id>';
+    case 'memory':
+      return memoryUsage();
     case 'login':
       return 'usage: marvis login';
     case 'logout':
@@ -418,6 +429,7 @@ commands:
   sessions [options]         list sessions
   history <session_id>       show a session transcript
   cancel <turn_id>           request cancellation of a running turn
+  memory <command>           inspect or review memories
   health                     gateway health
   replay <session.jsonl>     summarize a dsh session log
   help                       show this help
