@@ -57,7 +57,7 @@
 - [x] **备份**：SQLite + JSONL 每日打包到数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`），含恢复脚本；云上后再加 Turso 导出——gateway 启动 + 每小时检查；`VACUUM INTO` + tar；保留 7 日 + 4 周；`pnpm restore`；本地与容器 E2E、PR #3 CI `verify` + `docker` 通过
 - [ ] 推送通道抽象接口预留（CLI/Web inbox；IM adapter v1.x）——随 M3 inbox，不阻塞 M1 验收①–⑤
 
-**验收**：① 本地 `docker compose up` 一键启动；② CLI 与 Web 都能对话、刷新/重连可续；③ 容器重启后会话不丢（事件日志在卷里）；④ Tailscale/Caddy 下手机可打开 Web；⑤ `git push` 后 CI 通过。状态（2026-11-30）：①③⑤通过；② CLI 通过、Web 真实浏览器 NOT RUN；④ NOT RUN。证据、坑与面试问答见 [`M1-RETRO.md`](M1-RETRO.md)；M1 未宣布完成。
+**验收**：① 本地 `docker compose up` 一键启动；② CLI 与 Web 都能对话、刷新/重连可续；③ 容器重启后会话不丢（事件日志在卷里）；④ Tailscale/Caddy 下手机可打开 Web；⑤ `git push` 后 CI 通过。状态（2026-11-30）：①③⑤通过；② CLI 通过、Web 真实浏览器 NOT RUN；④ 按主人决定暂存至 M1.5，不在本地继续验。证据、坑与面试问答见 [`M1-RETRO.md`](M1-RETRO.md)；M1 本地链路收口，不宣布完整完成。
 
 **教材**：云原生 PDF 全链路（容器化/CI-CD/健康检查/配置外置四判断）、Goose（系统级 Agent 架构参考，读不抄）。
 
@@ -86,7 +86,9 @@
 
 **目标**：主讲点。四类记忆跑通「提取 → 存储 → 注入 → 度量」全闭环。
 
-- [ ] `memory-store` / `memory-extract` / `memory-inject`：四类记忆、candidate + evidence、FTS5 检索、session_end + 手动 + 补跑、分场景预算；设计见 [`modules/memory-store.md`](modules/memory-store.md)、[`modules/memory-extract.md`](modules/memory-extract.md)、[`modules/memory-inject.md`](modules/memory-inject.md)
+> 进度（2026-12-01）：M2-0 store 层 + M2-1 治理层完成——`marvis.db` v3 迁移（scope / authority / pinned / rejected-value tombstone / append-only audit）；转正分层：`user_stated` 直接 active，`inferred` preference/procedure 人工确认，`inferred` fact/event 证据转正；低价值候选 30 天自动归档；导出 schema v2（带 scope / authority / pinned）；57 例 store/db 单测；M2-1b `memory.*` RPC + CLI 审核命令完成（42 files / 412 tests）；独立 review 9 条 + 转正分层 5 条 + M2-1b 5 条问题已修复。RPC / CLI 已做，extract / inject 未做。事件日志口径已按 M2-1 决议修订（DOMAIN #2）：记忆状态以 DB + audit 为准。
+
+- [ ] `memory-store` / `memory-extract` / `memory-inject`：四类记忆、candidate + evidence、FTS5 检索、session_end + 手动 + 补跑、分场景预算；设计见 [`modules/memory-store.md`](modules/memory-store.md)、[`modules/memory-extract.md`](modules/memory-extract.md)、[`modules/memory-inject.md`](modules/memory-inject.md)——store + 治理层 + RPC / CLI 完成，extract / inject 待做
 - [ ] `mastery`：K0–K4 + 断点 + 证据；闭卷才算掌握；设计见 [`modules/mastery.md`](modules/mastery.md)
 - [ ] `coach-goals`（M2 后半）：目标录入 / 现状盘点 / 障碍 / 策略；设计见 [`modules/coach-goals.md`](modules/coach-goals.md)
 - [ ] `profile-serve` 延后 v1.x：边界已定，实现细节上云前再定；见 [`modules/gateway.md`](modules/gateway.md) §10；M2 不占时间
@@ -96,7 +98,7 @@
 
 **教材**：MemGPT（主存/外存分层思想）、Joye 简历（钩子提取 + 去重 + 时间衰减注入）、Persom（证据保留、习惯判定、可纠正）、Voyager（技能库：验证成功的流程沉淀为可复用 skill——程序记忆的先声）；**零件参照**（`docs/RESEARCH.md` §4）：Inno Agent（L1 上下文包注入、持久事实走工具写入）、Study Senpai（候选记忆审核队列、SM-2 复习算法）、昔涟（遗忘曲线衰减参数）。
 
-**风险**：提取质量差导致记忆库污染。对策：提取结果先入 `candidate` 状态（判定层基因），≥2 个不同 `session_ref` 或人工确认才转正；敏感内容标 `sensitive`、只本地；每周翻看 10 分钟。
+**风险**：提取质量差导致记忆库污染。对策：`inferred` 结果留 `candidate`；`user_stated` 直接陈述可自动 active，但必须有 user 事件 `source_ref`；`inferred` `fact` / `event` 需 ≥2 个不同 `session_ref`，`inferred` `preference` / `procedure` 只能人工确认；低价值候选 30 天自动归档；拒绝 / 取代写 tombstone；敏感内容标 `sensitive`、只本地；周报只列异常。
 
 ## M3 · 主动性 v1（~3 周）
 

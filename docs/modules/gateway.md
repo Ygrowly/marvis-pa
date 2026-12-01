@@ -1,7 +1,7 @@
 # gateway / cli / web / infra（入口与部署）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.18（2026-11-30，M1-3 Web 测试：jsdom + Testing Library 覆盖登录 / 会话 / 发送 / 取消 / resync）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.22（2026-12-01，M2-1b 记忆 RPC + CLI 审核命令：`memory.*` 读 / 审核 / 取代 / pin / update；mutation 固定 `actor='user'`，敏感默认脱敏）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -52,12 +52,12 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 ### 3.1 JSON-RPC
 
 - 统一 `POST /api/v1/rpc`，envelope：`{jsonrpc:"2.0", id, method, params}`。
-- 错误：`-32700 parse` / `-32600 invalid request` / `-32601 method not found` / `-32602 invalid params` / 应用错误 `4000 session_unavailable`、`4004 session_or_turn_not_found`、`4090 session_busy`、`4091 client_msg_in_use`。
+- 错误：`-32700 parse` / `-32600 invalid request` / `-32601 method not found` / `-32602 invalid params` / 应用错误 `4000 session_unavailable`、`4004 session_or_turn_not_found`、`4010 memory_unavailable`、`4014 memory_not_found`、`4090 session_busy`、`4091 client_msg_in_use`、`4092 memory_state`、`4093 memory_permission`、`4094 memory_rejected`。
 - `params` M1 手写校验（方法少，避免新增依赖）；方法增多 / 类型共享时再迁 Zod，类型放 `packages/shared`。
 - `chat.send` 带 `client_msg_id`；同一 id 重试不重复起 turn（幂等）。
 - `chat.send` 参数含 `text` / `client_msg_id` / `session_id?` / `extra_budget?`；`extra_budget` 的语义与校验见 [`budget-guard.md`](budget-guard.md)，gateway 只做透传与硬上限校验。
 - `chat.send` 返回 `{turn_id, session_id}`，正文走 SSE；不把长 turn 挂在单个 HTTP 请求上。
-- v1 方法：`session.list` / `session.resume` / `session.archive` / `session.history`、`chat.send` / `chat.cancel`；新会话由 `chat.send` 不带 `session_id` 时创建（不提前建空会话）。coach 方法（`plan.get` / `review.get` / `memory.search` / `issue.list`）随模块上线挂载。
+- v1 方法：`session.list` / `session.resume` / `session.archive` / `session.history`、`chat.send` / `chat.cancel`、`memory.*`；新会话由 `chat.send` 不带 `session_id` 时创建（不提前建空会话）。coach 方法（`plan.get` / `review.get` / `issue.list`）随模块上线挂载。
 - 不做 `session.create`：空会话没有 dsh 日志，索引无法自洽；首次 `chat.send` 创建。
 - 方法名稳定；破坏性改动走 `/api/v2`。
 
@@ -93,6 +93,27 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 - `session.history` 只读 dsh 日志，不经过 SSE ring；`last_seq` 供客户端在 `resync` 后去重。
 - 只返回 `user/message` / `assistant/message` 的文本块；工具调用、reasoning、dsh 注入的非用户消息不进历史 RPC。用户消息要求 `source.kind` 缺失或为 `user`，因此 runtime-context（如 cwd 快照 / system reminder）以及其它非用户来源都会被过滤。
 - 读取失败（非「日志不存在」）→ `4000`，不把磁盘错误伪装成空历史。
+
+**M2-1b 已实现（2026-12-01）**
+
+| 方法 | params | result | 说明 |
+|---|---|---|---|
+| `memory.list` | `{status?, kind?, sensitivity?, scope_type?, scope_id?, subject_type?, subject_id?, pinned?, limit?: 1..500, offset?, include_sensitive?}` | `{memories: Memory[]}` | 默认 `user:owner`；scope 两字段必须同时给 |
+| `memory.get` | `{id, include_sensitive?}` | `{memory, evidence: Evidence[]}` | 未知 id → `4014`；敏感默认脱敏 |
+| `memory.search` | `{query, ...filters, limit?: 1..100, include_sensitive?}` | `{results: [{memory, score}]}` | FTS5 trigram；短词走 LIKE |
+| `memory.confirm` | `{id, reason?}` | `{memory, evidence}` | gateway 固定 `actor='user'`；replacement candidate 报 `4092`，走 `memory.supersede` |
+| `memory.reject` | `{id, reason?}` | `{memory, evidence}` | archived + tombstone |
+| `memory.archive` | `{id, reason?}` | `{memory, evidence}` | 清理，不写 tombstone |
+| `memory.forget` | `{id, reason?}` | `{memory, evidence}` | archived + tombstone |
+| `memory.supersede` | `{old_id, new_id, reason?}` | `{superseded, active}` | 固定 `actor='user'` + `confirmedByUser=true`；旧值 tombstone |
+| `memory.pin` / `memory.unpin` | `{id, reason?, include_sensitive?}` | `{memory, evidence}` | 仅 active；pin 后 authority 升为 user；最多 20 条 |
+| `memory.update` | `{id, content?, importance?, sensitivity?, subject_type?, subject_id?, reason?}` | `{memory, evidence}` | 至少一个 patch 字段；坏值 → `-32602` |
+
+- 所有 `memory.*` mutation 的 actor 由 gateway 固定为 `user`，客户端不能通过参数提权；这与 CLI 的已认证用户语义一致。
+- 读与 mutation 返回默认走 store 脱敏；`include_sensitive=true` 才返回敏感原文，审计快照不返回。
+- 参数按方法白名单校验：未知 key / 坏枚举 / 坏 limit / search 的 `offset` 一律 `-32602`，不静默忽略。
+- `memory.list` / `memory.search` 不传 scope 时只用 `user:owner`；project / agent scope 必须显式两个字段。
+- 无 memory store → `4010`；参数错误 → `-32602`；store 状态 / 权限 / tombstone 错误分别映射 `4092` / `4093` / `4094`。
 
 ### 3.2 SSE
 
@@ -294,7 +315,7 @@ usage_daily (
 ### 6.1 CLI
 
 - 薄客户端：不内嵌 coach / 记忆 / 调度逻辑；全部走 gateway。
-- 已实现（M1-2）：`login` / `logout` / `config` / `chat` / `sessions` / `history` / `cancel` / `health` / `replay`；`today` / `dump` / `review` / `memory search` 随对应模块落地，不在 CLI 里先造假数据。
+- 已实现（M1-2）：`login` / `logout` / `config` / `chat` / `sessions` / `history` / `cancel` / `health` / `replay`；M2-1b 加 `memory list/search/show/confirm/reject/archive/forget/supersede/pin/unpin/update`（`memory list` 默认 `status=candidate`）；`today` / `dump` / `review` 随对应模块落地，不在 CLI 里先造假数据。
 - 本地模式：默认 `http://127.0.0.1:8787`；URL 优先级 `--url` > `MARVIS_GATEWAY_URL` > config > 默认。
 - Token：`~/.config/marvis/config.json`（`MARVIS_CONFIG` / `--config` 可覆盖，`XDG_CONFIG_HOME` 可改根目录；POSIX 0600，Windows 继承 ACL）。token 只发给保存它的 URL，换 gateway 不带旧 token；不打印、不进 shell history。
 - 登录：`login` 先 `GET /auth/me` 判本地 / 密码模式；密码模式优先 `MARVIS_PASSWORD`，否则 TTY 隐藏输入。非 loopback 的 `http://` 会在发密码前警告明文传输（本地模式 / 局域网可用，远程应使用 HTTPS）。`logout` 只清本地 token（JWT 无状态，轮换 `AUTH_SECRET` 才全局失效）。
@@ -419,6 +440,7 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-12-01：v0.22，M2-1b 记忆 RPC + CLI 审核命令：新增 `memory.list/get/search/confirm/reject/archive/forget/supersede/pin/unpin/update`；mutation 由 gateway 固定 `actor='user'`，`supersede` 同时 `confirmedByUser=true`；读与 mutation 默认脱敏，`include_sensitive=true` 才返回敏感原文；错误码加 `4010 memory_unavailable` / `4014 memory_not_found` / `4092 memory_state` / `4093 memory_permission` / `4094 memory_rejected`；CLI 加 `marvis memory ...`，`memory list` 默认 `status=candidate`。验证：typecheck、lint、memory RPC / CLI / app 单测、`verify:full`。
 - 2026-11-30：v0.21，M1-6 备份：gateway 启动 + 每小时检查，每天一个 `daily-YYYY-MM-DD.tar.gz`（重启幂等）；内容为 `VACUUM INTO` 只读快照 + `dsh/sessions` + `dsh/marvis` + profile 配置 allowlist + `manifest.json`，明确排除 `.credentials.yaml` / `.env*` / `*.key` / `*.pem` / `node_modules`；归档先写临时名再 rename；保留 7 日 + 4 个 ISO 周代表；连续 2 次失败 `/health` 标 `backup:"degraded"`；新增 `pnpm restore <archive> --yes`（pre-restore 备份不触发清理、同卷临时名交换、旧数据 `.pre-restore-<ts>`，健康端点有响应时拒绝）。验证：typecheck、lint、331 tests、`verify:full`；临时 gateway 与容器 E2E 均自动备份并完成宿主机恢复往返（review 修复后复跑）；PR #3 CI `verify` + `docker` 通过。
 - 2026-11-30：v0.20，M1-5 基础可观测：pino JSON 请求日志（request_id / status / duration / auth 元数据；redact 覆盖四层嵌套密钥，`err` 白名单序列化丢弃 HTTP `config` / `request`）；`onError` 记录 5xx stack 并返回 request_id；`/api/v1/usage?days=N` 从 dsh 日志异步重算 `usage_daily`（`totalTokens` 优先，与预算 `billedTokens` 对齐），`cost_usd` 恒 NULL；容器注入 `TZ`（默认 Asia/Shanghai）固定「日」边界；新增 `logger.ts` / `usage.ts` 与对应测试。验证：typecheck、lint、324 tests、smoke、临时 gateway 实跑；PR #2 CI `verify` + `docker` 通过。
 - 2026-11-30：v0.19，M1-4 Docker 本地一键启动：多阶段 `Dockerfile`（runtime 非 root）；`compose.yaml` 只发布 `127.0.0.1:8787`，`/data` 与 `/workspace` 独立 bind mount，`AUTH_MODE=password`；entrypoint 播种 dsh profile 配置并软链 `node_modules`，避免在 bind mount 上复制大目录；`AUTH_PASSWORD_HASH` 在 `env_file` 中必须用单引号防 Compose 插值；`hash-password.ts` 剥离 PowerShell 管道带来的 BOM；CI 增加 `docker` build job。真实容器 E2E：密码登录、真实 provider 对话、`restart` 后 history 不变、Web 200。

@@ -8,8 +8,13 @@ export const RPC_ERROR_CODES = {
   internal: -32603,
   sessionUnavailable: 4000,
   sessionNotFound: 4004,
+  memoryUnavailable: 4010,
+  memoryNotFound: 4014,
   sessionBusy: 4090,
   clientMsgInUse: 4091,
+  memoryState: 4092,
+  memoryPermission: 4093,
+  memoryRejected: 4094,
 } as const;
 
 export type RpcErrorKind =
@@ -20,8 +25,13 @@ export type RpcErrorKind =
   | 'internal'
   | 'session_unavailable'
   | 'session_not_found'
+  | 'memory_unavailable'
+  | 'memory_not_found'
   | 'session_busy'
   | 'client_msg_id_in_use'
+  | 'memory_state'
+  | 'memory_permission'
+  | 'memory_rejected'
   | 'unknown';
 
 export interface RpcErrorPayload {
@@ -73,6 +83,61 @@ export interface CancelResult {
   readonly reason?: string;
 }
 
+export type MemoryKind = 'preference' | 'fact' | 'event' | 'procedure';
+export type MemoryStatus = 'candidate' | 'active' | 'contested' | 'superseded' | 'archived';
+export type MemoryOrigin = 'user_stated' | 'inferred' | 'imported';
+export type MemorySensitivity = 'normal' | 'sensitive';
+export type MemoryScopeType = 'user' | 'project' | 'agent';
+export type MemoryAuthority = 'user' | 'agent';
+export type MemorySubjectType = 'goal' | 'project' | 'person' | 'topic';
+
+export interface MemorySummary {
+  readonly id: string;
+  readonly kind: MemoryKind;
+  readonly content: string;
+  readonly origin: MemoryOrigin;
+  readonly sensitivity: MemorySensitivity;
+  readonly scope_type: MemoryScopeType;
+  readonly scope_id: string;
+  readonly authority: MemoryAuthority;
+  readonly pinned: boolean;
+  readonly subject_type: MemorySubjectType | null;
+  readonly subject_id: string | null;
+  readonly importance: number;
+  readonly confidence: number;
+  readonly status: MemoryStatus;
+  readonly supersedes_id: string | null;
+  readonly superseded_at: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly last_retrieved_at: string | null;
+  readonly retrieved_count: number;
+  readonly last_used_at: string | null;
+  readonly used_count: number;
+  readonly feedback_score: number;
+  readonly evidence_count: number;
+}
+
+export interface MemoryEvidenceSummary {
+  readonly id: string;
+  readonly memory_id: string;
+  readonly source_ref: string;
+  readonly observed_at: string;
+  readonly session_ref: string | null;
+  readonly excerpt: string | null;
+  readonly created_at: string;
+}
+
+export interface MemoryDetail {
+  readonly memory: MemorySummary;
+  readonly evidence: readonly MemoryEvidenceSummary[];
+}
+
+export interface MemorySearchHit {
+  readonly memory: MemorySummary;
+  readonly score: number;
+}
+
 export type TurnStatus = 'ok' | 'cancelled' | 'budget' | 'error';
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -95,10 +160,20 @@ export function rpcErrorKind(code: number): RpcErrorKind {
       return 'session_unavailable';
     case RPC_ERROR_CODES.sessionNotFound:
       return 'session_not_found';
+    case RPC_ERROR_CODES.memoryUnavailable:
+      return 'memory_unavailable';
+    case RPC_ERROR_CODES.memoryNotFound:
+      return 'memory_not_found';
     case RPC_ERROR_CODES.sessionBusy:
       return 'session_busy';
     case RPC_ERROR_CODES.clientMsgInUse:
       return 'client_msg_id_in_use';
+    case RPC_ERROR_CODES.memoryState:
+      return 'memory_state';
+    case RPC_ERROR_CODES.memoryPermission:
+      return 'memory_permission';
+    case RPC_ERROR_CODES.memoryRejected:
+      return 'memory_rejected';
     default:
       return 'unknown';
   }

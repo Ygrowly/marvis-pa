@@ -20,8 +20,10 @@ import { SessionEventBus } from './event-bus.js';
 import { type ChatHarness, createHarness, resolveDshHome } from './harness.js';
 import { isSafeSessionId } from './ids.js';
 import { createLogger, type Logger, messageLogger } from './logger.js';
+import type { SqliteMemoryRepository } from './memory-store.js';
 import { FixedWindowRateLimiter } from './rate-limit.js';
-import { handleRpc, type SessionHistoryReader } from './rpc.js';
+import type { SessionHistoryReader } from './rpc.js';
+import { handleRpc } from './rpc.js';
 import { RunGate } from './run-gate.js';
 import { readSessionHistory } from './session-history.js';
 import type { TurnEventIndexer } from './session-index.js';
@@ -38,6 +40,7 @@ type AppOptions = {
   gate?: RunGate;
   turns?: TurnRegistry;
   sessions?: SessionRepository;
+  memory?: SqliteMemoryRepository;
   onTurnEvents?: TurnEventIndexer;
   auth?: AuthService;
   events?: SessionEventBus;
@@ -319,7 +322,7 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
-    return c.json(await handleRpc(body, { sessions, chat, history }));
+    return c.json(await handleRpc(body, { sessions, chat, history, memory: options.memory }));
   });
 
   app.get('/api/v1/events', (c) => {

@@ -1,33 +1,7 @@
-import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { openGatewayDatabase } from './db.js';
 import type { UsageDayRecord } from './usage.js';
-
-const SCHEMA_VERSION = 1;
-
-const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS gateway_sessions (
-    id TEXT PRIMARY KEY,
-    dsh_session_id TEXT NOT NULL UNIQUE,
-    title TEXT,
-    status TEXT NOT NULL DEFAULT 'active',
-    last_event_at TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-
-  CREATE INDEX IF NOT EXISTS gateway_sessions_status_last_event
-    ON gateway_sessions(status, last_event_at);
-
-  CREATE TABLE IF NOT EXISTS usage_daily (
-    day TEXT PRIMARY KEY,
-    requests INTEGER NOT NULL DEFAULT 0,
-    input_tokens INTEGER NOT NULL DEFAULT 0,
-    output_tokens INTEGER NOT NULL DEFAULT 0,
-    cost_usd REAL,
-    updated_at TEXT NOT NULL
-  );
-`;
 
 export type SessionStatus = 'active' | 'archived';
 
@@ -107,35 +81,10 @@ export class SqliteSessionRepository implements SessionRepository {
   private readonly db: DatabaseSync;
   private closed = false;
 
-  constructor(dbPath: string) {
-    if (dbPath !== ':memory:') {
-      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    }
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL');
-    this.db.exec('PRAGMA busy_timeout = 5000');
-    this.db.exec('PRAGMA foreign_keys = ON');
-    this.migrate();
-  }
-
-  private migrate(): void {
-    const row = this.db.prepare('PRAGMA user_version').get() as
-      | { user_version?: number | bigint }
-      | undefined;
-    const version = Number(row?.user_version ?? 0);
-    if (version >= SCHEMA_VERSION) {
-      return;
-    }
-
-    this.db.exec('BEGIN');
-    try {
-      this.db.exec(SCHEMA);
-      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+  constructor(dbPathOrDb: string | DatabaseSync) {
+    // The gateway passes one shared connection to every repository; tests may
+    // still ask the session repository to open (and migrate) its own.
+    this.db = typeof dbPathOrDb === 'string' ? openGatewayDatabase(dbPathOrDb) : dbPathOrDb;
   }
 
   async upsertSession(session: SessionUpsert): Promise<void> {

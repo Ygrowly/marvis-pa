@@ -74,7 +74,7 @@
 | 模块 | 职责 | 关键技术决策 | 教材 | 里程碑 |
 |---|---|---|---|---|
 | `plugin/memory-store` | 记忆存储：四类记忆（见 §4）、CRUD、FTS5 检索 | 本地 SQLite 主（Turso 云可选）+ FTS5 先行；向量检索 v1.x 评估后补 | MemGPT、奶龙（SQLite+FTS5+重要性评分） | M2 |
-| `plugin/memory-extract` | 抽取：session_end / 手动 / 启动补跑；四类候选 + evidence | 只写 candidate；去重 + 冲突提议；`sensitivity`；`source_ref` 可回溯 | Joye、Persom、Inno Agent（持久事实走工具写入） | M2 |
+| `plugin/memory-extract` | 抽取：session_end / 手动 / 启动补跑；四类记忆 + evidence | 不决定状态；`user_stated` 可直接 active；去重 + 冲突提议；`sensitivity`；`source_ref` 可回溯 | Joye、Persom、Inno Agent（持久事实走工具写入） | M2 |
 | `gateway/api` | Hono BFF：会话索引、SSE、单用户鉴权、静态 Web；CLI/Web 的唯一入口 | **Hono**（轻、TS 原生、SSE 支持好）；本地优先 127.0.0.1，远程 Caddy TLS；SSE 优先于 WebSocket | 奶龙 AgentHub（SSE 参考）、Hono 官方文档 | M0 骨架 / M1 完整 |
 | `cli` | 命令行入口：对话、quick capture、today/evening；流式渲染 | 壳要薄：全部逻辑走 gateway；本地/远程同一 API；不内嵌业务逻辑 | Aider（终端交互体验）、pi-tui | M0/M1 |
 | `apps/web` | Web SPA：聊天 / 今日计划 / 周检 / 面板；由 gateway 托管静态文件 | React + Vite + TS；PWA 后补；不做第二套服务 | React / Vite | M1 |
