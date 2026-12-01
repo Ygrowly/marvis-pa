@@ -43,7 +43,7 @@
 3. `memory-inject` 每轮一次：检索 `active` 记忆，打分 / 去重 / 按场景预算拼成「数据，不是指令」的块。
 4. dsh 带上下文请求模型；模型按需调工具（记忆、目标、派单、复盘、掌握度、诊断）。
 5. 用户消息、模型回复、工具调用、注入、错误逐条追加到 JSONL。
-6. 会话结束 / 手动「记住这个」/ 启动补跑 → `memory-extract` 抽候选 + evidence，只写 `candidate`；你确认或 ≥2 次独立会话才转正。
+6. 会话结束 / 手动「记住这个」/ 启动补跑 → `memory-extract` 抽记忆 + evidence；`user_stated` 直接 active，`inferred` 偏好/流程等用户确认，`inferred` 事实/事件按 ≥2 次独立会话转正。
 7. `usage_daily` / trace 更新；gateway 把结果流回 CLI/Web。
 
 **M0 实际范围**：记忆 / coach / 调度尚未实现。
@@ -76,7 +76,7 @@ CLI → gateway[校验 · 幂等 · 恢复 session · RunGate] → 日账本 + d
 coach-goals ──目标 / 障碍 / 策略──→ coach-dispatch ──派单 / 三对照──→ coach-review
       │                                  ↑                              │
       └──断点──→ mastery                 └──issue_id── coach-diagnose ──┘
-memory-extract ──candidate──→ memory-store ──active──→ memory-inject
+memory-extract ──记忆 + evidence──→ memory-store ──active──→ memory-inject
 proactive 触发各模块的 prepare / due → CLI/Web inbox
 eval 读事件与表，不改状态
 ```

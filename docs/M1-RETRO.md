@@ -1,6 +1,6 @@
 # M1 RETRO · 统一入口（2026-11-30）
 
-> 状态：M1-0 … M1-6 已实现并合并（PR #1–#3，CI `verify` + `docker` 全绿）。M1 验收 ①③⑤ 通过；② CLI 通过、Web 真实浏览器 NOT RUN；④ Tailscale/Caddy 手机访问 NOT RUN。**M1 不宣布完成**，只宣布本地链路可演示。
+> 状态：M1-0 … M1-6 已实现并合并（PR #1–#3，CI `verify` + `docker` 全绿）。M1 验收 ①③⑤ 通过；② CLI 通过、Web 真实浏览器 NOT RUN；④ Tailscale/Caddy 手机访问暂存至 M1.5（NOT RUN）。**M1 不宣布完整完成**，只宣布本地链路可演示。
 > 证据只写本轮实际跑过的命令与输出；没跑的都标 NOT RUN。
 
 ## 1. 验收矩阵
@@ -10,8 +10,8 @@
 | ① | 本地 `docker compose up` 一键启动 | PASS | 合并后 main 复跑 M1-4 E2E：`compose config` 通过、镜像构建、容器 healthy、`GET /` 200 |
 | ② | CLI 与 Web 都能对话、刷新 / 重连可续 | 部分 | CLI 真实 provider 对话返回 `DOCKER OK`；Web 登录 / 会话 / 发送 / 取消 / `resync` 有 jsdom 单测；真实浏览器交互 **NOT RUN** |
 | ③ | 容器重启后会话不丢 | PASS | `docker compose restart app` 后 `history` 仍为 2 条、`last_seq` 不变 |
-| ④ | Tailscale/Caddy 下手机可打开 Web | **NOT RUN** | 未配置 Tailscale / Caddy，无手机端实测 |
-| ⑤ | `git push` 后 CI 通过 | PASS | PR #1–#3 的 `verify` + `docker` 均通过；ruleset 已把两项设为 required |
+| ④ | Tailscale/Caddy 下手机可打开 Web | **暂存** | 2026-11-30 主人决定暂存至 M1.5 上云时一起验；本地未配置 Tailscale / Caddy，无手机端实测（NOT RUN） |
+| ⑤ | `git push` 后 CI 通过 | PASS | PR #1–#4 的 `verify` + `docker` 均通过；ruleset 已把两项设为 required |
 
 ### M1 清单里明确延后的项
 
@@ -129,6 +129,4 @@ Web ─┘                │  │  │
 ## 8. 未验证 / 下一步
 
 - **NOT RUN**：Tailscale/Caddy 手机访问、真实浏览器交互、第二个 provider、真实用户数据恢复、备份跨真实周老化、云部署（M1.5）。
-- 下一步二选一：
-  - 补 M1 验收 ④（Tailscale 或 Caddy + 手机实测），再宣布 M1 完成；
-  - 直接进 M2 记忆层（主讲点），把 ④ 留作 M1.5 上云时一起验。
+- 下一步（2026-11-30 已决定）：**④ 暂存至 M1.5 上云时一起验；直接进 M2 记忆层**。M1 本地链路收口，不宣布完整完成。

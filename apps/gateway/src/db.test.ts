@@ -1,0 +1,125 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import { GATEWAY_SCHEMA_VERSION, openGatewayDatabase } from './db.js';
+
+let tempDir: string | undefined;
+
+afterEach(() => {
+  if (tempDir !== undefined) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    tempDir = undefined;
+  }
+});
+
+function tempDatabasePath(): string {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'marvis-db-'));
+  return path.join(tempDir, 'marvis.db');
+}
+
+function tableNames(db: DatabaseSync): string[] {
+  const rows = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .all() as unknown as Array<{ name: string }>;
+  return rows.map((row) => row.name);
+}
+
+describe('openGatewayDatabase', () => {
+  it('upgrades a version-1 database and is idempotent', () => {
+    const file = tempDatabasePath();
+    let db = openGatewayDatabase(file);
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(GATEWAY_SCHEMA_VERSION);
+
+    db.exec(`
+      DROP TRIGGER IF EXISTS memories_fts_insert;
+      DROP TRIGGER IF EXISTS memories_fts_update;
+      DROP TRIGGER IF EXISTS memories_fts_delete;
+      DROP TABLE IF EXISTS memories_fts;
+      DROP TABLE IF EXISTS memory_evidence;
+      DROP TABLE IF EXISTS memories;
+      PRAGMA user_version = 1;
+    `);
+    db.close();
+
+    db = openGatewayDatabase(file);
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(GATEWAY_SCHEMA_VERSION);
+    expect(tableNames(db)).toEqual(
+      expect.arrayContaining([
+        'gateway_sessions',
+        'usage_daily',
+        'memories',
+        'memory_evidence',
+        'memories_fts',
+        'memory_rejections',
+        'memory_audit',
+      ]),
+    );
+    db.close();
+
+    db = openGatewayDatabase(file);
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(GATEWAY_SCHEMA_VERSION);
+    db.close();
+  });
+
+  it('refuses a database from a newer schema version', () => {
+    const file = tempDatabasePath();
+    const raw = new DatabaseSync(file);
+    raw.exec('PRAGMA user_version = 99');
+    raw.close();
+
+    expect(() => openGatewayDatabase(file)).toThrow(/newer than gateway version/);
+  });
+
+  it('migrates a version-2 memory table with governance defaults', () => {
+    const file = tempDatabasePath();
+    const raw = new DatabaseSync(file);
+    raw.exec(`
+      CREATE TABLE memories (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        status TEXT NOT NULL
+      );
+      INSERT INTO memories VALUES ('mem-user', 'preference', 'user_stated', 'candidate');
+      INSERT INTO memories VALUES ('mem-agent', 'fact', 'inferred', 'candidate');
+      PRAGMA user_version = 2;
+    `);
+    raw.close();
+
+    const db = openGatewayDatabase(file);
+    const rows = db
+      .prepare('SELECT id, scope_type, scope_id, authority, pinned FROM memories ORDER BY id')
+      .all() as unknown as Array<{
+      id: string;
+      scope_type: string;
+      scope_id: string;
+      authority: string;
+      pinned: number;
+    }>;
+    expect(rows).toEqual([
+      {
+        id: 'mem-agent',
+        scope_type: 'user',
+        scope_id: 'owner',
+        authority: 'agent',
+        pinned: 0,
+      },
+      {
+        id: 'mem-user',
+        scope_type: 'user',
+        scope_id: 'owner',
+        authority: 'user',
+        pinned: 0,
+      },
+    ]);
+    db.close();
+  });
+});
