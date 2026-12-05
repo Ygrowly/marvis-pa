@@ -80,13 +80,17 @@ async function setupBreakpoint(
         targetStage: 'K1' as const,
         expectedPoints: keyPoint.expectedPoints,
       },
-      {
-        keyPointId: keyPoint.id,
-        question: `${keyPoint.title} 下一步怎么做`,
-        mode: 'apply' as const,
-        targetStage: 'K2' as const,
-        expectedPoints: keyPoint.expectedPoints,
-      },
+      ...(keyPoint.targetStage === 'K2'
+        ? [
+            {
+              keyPointId: keyPoint.id,
+              question: `${keyPoint.title} 下一步怎么做`,
+              mode: 'apply' as const,
+              targetStage: 'K2' as const,
+              expectedPoints: keyPoint.expectedPoints,
+            },
+          ]
+        : []),
     ]),
   );
   return { breakpointId: breakpoint.id, keyPoints, questions };
@@ -250,16 +254,42 @@ describe('key points and questions', () => {
       ),
     ).rejects.toThrow(MasteryValidationError);
 
-    const missing = keyPoints.slice(0, 2).flatMap((keyPoint) =>
-      Array.from({ length: 3 }, () => ({
-        keyPointId: keyPoint.id,
-        question: 'q',
-        mode: 'apply' as const,
-        targetStage: 'K2' as const,
-        expectedPoints: 'x',
-      })),
-    );
+    const missing = keyPoints
+      .filter((keyPoint) => keyPoint.targetStage === 'K2')
+      .flatMap((keyPoint) =>
+        Array.from({ length: 3 }, () => ({
+          keyPointId: keyPoint.id,
+          question: 'q',
+          mode: 'apply' as const,
+          targetStage: 'K2' as const,
+          expectedPoints: 'x',
+        })),
+      );
     await expect(repo.saveQuestions(breakpointId, missing)).rejects.toThrow(/has no question/);
+
+    const k1Point = keyPoints.find((keyPoint) => keyPoint.targetStage === 'K1');
+    if (k1Point === undefined) throw new Error('missing K1 fixture');
+    const stored = await repo.listQuestions(breakpointId);
+    const elevated = stored.map((question) =>
+      question.keyPointId === k1Point.id
+        ? {
+            keyPointId: question.keyPointId,
+            question: question.question,
+            mode: 'apply' as const,
+            targetStage: 'K2' as const,
+            expectedPoints: question.expectedPoints,
+          }
+        : {
+            keyPointId: question.keyPointId,
+            question: question.question,
+            mode: question.mode,
+            targetStage: question.targetStage,
+            expectedPoints: question.expectedPoints,
+          },
+    );
+    await expect(repo.saveQuestions(breakpointId, elevated)).rejects.toThrow(
+      /exceeds its key point stage/,
+    );
   });
 });
 

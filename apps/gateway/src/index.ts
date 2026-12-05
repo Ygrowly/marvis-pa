@@ -6,6 +6,8 @@ import { BackupRunner } from './backup.js';
 import { openGatewayDatabase } from './db.js';
 import { createHarness, resolveDshHome } from './harness.js';
 import { createLogger, messageLogger } from './logger.js';
+import { MasteryCheckService } from './mastery-check.js';
+import { masteryModelsFromEnv } from './mastery-model.js';
 import { SqliteMasteryRepository } from './mastery-store.js';
 import { extractModelFromEnv } from './memory-extract-model.js';
 import { SqliteExtractRunRepository } from './memory-extract-runs.js';
@@ -66,6 +68,19 @@ const extract =
 if (extract === undefined) {
   logger.info({}, 'memory extraction disabled: no provider key');
 }
+const masteryModels = masteryModelsFromEnv(process.env);
+const masteryCheck =
+  masteryModels === null
+    ? undefined
+    : new MasteryCheckService({
+        mastery,
+        generator: masteryModels.generator,
+        judge: masteryModels.judge,
+        logger: messageLogger(logger),
+      });
+if (masteryCheck === undefined) {
+  logger.info({}, 'mastery model calls disabled: no provider key');
+}
 const inject = new MemoryInjectService({ memory, logger: messageLogger(logger) });
 const indexed = await reconcileSessionIndex(sessions, resolveDshHome());
 if (indexed.scanned > 0 || indexed.archived > 0 || indexed.skipped > 0) {
@@ -84,6 +99,7 @@ const app = createApp({
   sessions,
   memory,
   mastery,
+  ...(masteryCheck === undefined ? {} : { masteryCheck }),
   inject,
   ...(extract === undefined ? {} : { extract }),
   auth,

@@ -126,7 +126,7 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 - `session.archive` 在 active → archived 转换时后台触发 `session_end` 抽取，不阻塞 RPC 返回；重复 archive 不重复触发。
 - 启动补跑在 gateway 监听后后台执行：默认最多抽 10 个会话，扫描最近 50 个；没有新事件的会话不建 run 行。
 
-**M2-4 已实现（2026-12-05，切片 1–3）**
+**M2-4 已实现（2026-12-05，切片 1–4）**
 
 | 方法 | params | result | 说明 |
 |---|---|---|---|
@@ -145,10 +145,15 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 | `mastery.contest` | `{evidence_id, reason}` | `{evidence, breakpoint}` | 证据 `contested=1`，断点降为 `contested`，3 天内重检 |
 | `mastery.due` | `{within_days?}` | `Breakpoint[]` | 默认 7；按 `next_check_at` 升序 |
 | `mastery.summary` | `{goal_id}` | `{total, by_status, by_stage, due_now, breakpoints[]}` | 只读聚合 |
+| `mastery.propose_key_points` | `{breakpoint_id, source, source_ref}` | `{key_points[]}` | 模型从材料抽 3–7 个候选；只返回、不落库 |
+| `mastery.generate_questions` | `{breakpoint_id}` | `{questions[]}` | 模型生成 5–10 道候选题；覆盖关键点；只返回、不落库 |
+| `mastery.check` | `{breakpoint_id, answers[], closed_book, source_refs[]?, session_id?}` | `{evidence, breakpoint, judge}` | 独立 judge 判卷，代码重算 coverage / stage / passed；写 closed_book evidence |
 
-- 无 mastery store → `4020`；未知断点 / evidence / profile → `4024`；参数 / 状态机错误 → `-32602` / `4095`。
+- 无 mastery store 或模型未配置 → `4020`；未知断点 / evidence / profile → `4024`；参数 / 状态机错误 → `-32602` / `4095`；模型输出非法 → `4020`。
 - 闭卷证据的 `passed=true` 在 store 内硬校验：coverage 覆盖全部 active 关键点、core 全过、score ≥0.8、`judge_model` / `rubric_version` 必填；失败证据允许留痕。
-- CLI：`marvis mastery profiles|clone|create|show|keypoints|questions|attach|due|summary|contest`；文件输入用 `--file <json>`。
+- `mastery.check` 必须显式 `closed_book=true`、答案不能为空且覆盖全部 active 题，并给 `source_refs` 或 `session_id`；judge 自报的 `passed` / `score` 不采用。
+- 题卷的 `target_stage` 不得高于其关键点（`save_questions` 与生成校验同时强制）。
+- CLI：`marvis mastery profiles|clone|create|show|keypoints|questions|attach|propose|gen-questions|check|due|summary|contest`；文件输入用 `--file`；`keypoints` / `questions` 也接受 `propose --json` / `gen-questions --json` 的包装对象。
 
 ### 3.2 SSE
 
@@ -477,6 +482,8 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-12-05：v0.28，M2-4 切片 4 review 修复：`mastery.check` 拒绝空白答案；`generate_questions` 的可用题型按 profile 动态给出；CLI `keypoints` / `questions` 接受 `propose --json` / `gen-questions --json` 的包装对象；artifact / external 首次 `mastered` 写 `last_checked_at` 锚点（`mastery-state`）。共享 `chat-model` 的错误类名统一为 `ChatModel*`，extract 通过别名保持 `instanceof`，请求错误文案由 label 保持。验证：typecheck、lint、60 files / 605 tests、`verify:full` PASS。真实模型 E2E `NOT RUN`。
+- 2026-12-05：v0.27，M2-4 切片 4：新增 `mastery.propose_key_points` / `generate_questions` / `check` 三个模型方法；`MasteryCheckService` 用独立 generator / judge 调用，判卷结果由代码按 rubric 与 coverage 规则重算；`save_questions` 强制题目阶段不高于关键点。共享 `chat-model` 适配层（extract 行为不变）。无 schema 变更。验证：typecheck、lint、60 files / 599 tests、`verify:full` PASS。真实模型 E2E `NOT RUN`。
 - 2026-12-05：v0.26，M2-4 mastery 接线：schema v5（5 张表 + 4 个模板）；`SqliteMasteryRepository` + `mastery-state` 纯状态机；`mastery.*` RPC 15 个方法与 `marvis mastery` CLI。错误码新增 `4020 mastery_unavailable` / `4024 mastery_not_found` / `4095 mastery_state`。闭卷题卷生成与独立 judge 留切片 4，`NOT RUN`。验证：typecheck、lint、58 files / 574 tests、`verify:full` PASS。
 - 2026-12-05：v0.25，M2-3b 旧注入块投影接线：`TurnRunner` 在注入准备时读本会话日志里仍在 surface 的旧块（≤20），指令新增 `replacements`；`@marvis/memory-inject` 在第一步 `agent/pre-step` 先用核心 `user/message` + `surfaceOp replace` 重写旧块，再插入新块；替换 trace 用 `plugin:marvis/memory-inject-replace`。修正文档时机：注入准备在 `run()` 内、`budget.prepare` 后、`executeTurn` 前，不是 `run()` 前。补 Docker 旧卷升级路径说明（profile 不自动迁移）。
 

@@ -527,6 +527,14 @@ export class SqliteMasteryRepository {
     }
     const byId = new Map(keyPoints.map((item) => [item.id, item]));
     const normalized = inputs.map((input) => normalizeQuestionInput(input, byId));
+    for (const item of normalized) {
+      const keyPoint = byId.get(item.keyPointId);
+      if (keyPoint !== undefined && stageRank(item.targetStage) > stageRank(keyPoint.targetStage)) {
+        throw new MasteryValidationError(
+          `question stage for ${item.keyPointId} exceeds its key point stage`,
+        );
+      }
+    }
     const covered = new Set(normalized.map((item) => item.keyPointId));
     for (const keyPoint of keyPoints) {
       if (!covered.has(keyPoint.id)) {

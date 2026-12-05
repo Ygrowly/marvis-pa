@@ -239,6 +239,61 @@ describe('applyEvidence', () => {
     expect(after.nextCheckAt).toBe('2026-12-12T00:00:00.000Z');
   });
 
+  it('anchors the recheck cadence when artifact and external reach mastery first', () => {
+    const interview = parseProfileDefinition({
+      required: ['K3', 'K4'],
+      e1: {
+        question_modes: { K1: ['explain'], K2: ['predict', 'find_error', 'apply'] },
+        coverage: 'all_key_points',
+        pass_rule: 'core_all_pass && score >= 0.8',
+        rubric: { 准确性: 0.4, 完整性: 0.3, '迁移/应用': 0.3 },
+      },
+      e2: { artifact_types: ['project'], verify: 'tests_or_review' },
+      e3: { evidence_types: ['interview_feedback'], verify: 'record_and_reflect' },
+      recheck: { intervals_days: [7, 14, 30], on_fail: 'drop_one_stage', fail_interval_days: 3 },
+    });
+    const k3 = evidence('K3', 'artifact');
+    const k4 = evidence('K4', 'external');
+    const mastered = applyEvidence({
+      state: LEARNING,
+      profile: interview,
+      allEvidence: [k3, k4],
+      appended: k4,
+      now: NOW,
+    });
+    expect(mastered).toMatchObject({
+      currentStage: 'K4',
+      status: 'mastered',
+      lastCheckedAt: NOW.toISOString(),
+      nextCheckAt: '2026-12-12T00:00:00.000Z',
+    });
+
+    // A stale learning-check timestamp must not become the recheck anchor.
+    const stale = applyEvidence({
+      state: {
+        ...LEARNING,
+        currentStage: 'K3',
+        lastCheckedAt: '2026-11-01T00:00:00.000Z',
+      },
+      profile: interview,
+      allEvidence: [k3, k4],
+      appended: k4,
+      now: NOW,
+    });
+    expect(stale.lastCheckedAt).toBe(NOW.toISOString());
+
+    const recheckAt = new Date('2026-12-12T00:00:00.000Z');
+    const recheck = evidence('K2', 'closed_book', { checkedAt: recheckAt.toISOString() });
+    const after = applyEvidence({
+      state: mastered,
+      profile: interview,
+      allEvidence: [k3, k4, recheck],
+      appended: recheck,
+      now: recheckAt,
+    });
+    expect(after.nextCheckAt).toBe('2026-12-26T00:00:00.000Z');
+  });
+
   it('advances 7 -> 14 -> 30 -> 30 from the previous schedule', () => {
     const mastered = (lastCheckedAt: string, nextCheckAt: string) => ({
       currentStage: 'K4' as const,

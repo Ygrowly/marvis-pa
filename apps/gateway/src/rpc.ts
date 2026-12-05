@@ -1,6 +1,7 @@
 import { isRecord, RPC_ERROR_CODES } from '@marvis/shared';
 import { BudgetExtraError, type ExtraBudget } from './budget.js';
 import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
+import type { MasteryCheckRunner } from './mastery-check.js';
 import { handleMasteryRpc } from './mastery-rpc.js';
 import type { SqliteMasteryRepository } from './mastery-store.js';
 import type { MemoryExtractRunner } from './memory-extract-service.js';
@@ -61,6 +62,7 @@ export interface RpcDependencies {
   readonly memory?: SqliteMemoryRepository;
   readonly extract?: MemoryExtractRunner;
   readonly mastery?: SqliteMasteryRepository;
+  readonly masteryCheck?: MasteryCheckRunner;
 }
 
 /**
@@ -137,7 +139,16 @@ export async function handleRpc(
     case 'mastery.contest':
     case 'mastery.due':
     case 'mastery.summary':
-      return handleMasteryRpc(body.method, id, body.params, dependencies.mastery);
+    case 'mastery.propose_key_points':
+    case 'mastery.generate_questions':
+    case 'mastery.check':
+      return handleMasteryRpc(
+        body.method,
+        id,
+        body.params,
+        dependencies.mastery,
+        dependencies.masteryCheck,
+      );
     default:
       return failure(id, RPC_ERROR_CODES.methodNotFound, 'Method not found');
   }

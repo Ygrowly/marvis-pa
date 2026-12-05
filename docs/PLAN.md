@@ -90,7 +90,7 @@
 
 - [ ] `memory-store` / `memory-extract` / `memory-inject`：四类记忆、candidate + evidence、FTS5 检索、session_end + 手动 + 补跑、分场景预算；设计见 [`modules/memory-store.md`](modules/memory-store.md)、[`modules/memory-extract.md`](modules/memory-extract.md)、[`modules/memory-inject.md`](modules/memory-inject.md)——store + 治理层 + RPC / CLI 完成，extract / inject 已实现、关键路径待过手
 - [ ] 旧注入块投影（M2-3b）：本会话注入过的记忆变化时，用核心 `user/message` + `surfaceOp replace` 在请求组装层替换旧块；任务卡见 [`tasks/2026-12-05-m2-3b-memory-stale-projection.md`](tasks/2026-12-05-m2-3b-memory-stale-projection.md)——已实现（2026-12-05，单测；真实会话 NOT RUN），待主人过手
-- [ ] `mastery`：K0–K4 + 断点 + 证据；闭卷才算掌握；设计见 [`modules/mastery.md`](modules/mastery.md)——切片 1–3 已实现（schema v5 / profile / 断点 / 关键点 / 题卷 / 证据 / K 状态机 / RPC / CLI），闭卷生成 + 独立 judge 待做；状态机待主人过手
+- [ ] `mastery`：K0–K4 + 断点 + 证据；闭卷才算掌握；设计见 [`modules/mastery.md`](modules/mastery.md)——切片 1–4 已实现（schema v5 / profile / 断点 / 关键点 / 题卷 / 证据 / K 状态机 / RPC / CLI / 关键点建议 / 题卷生成 / 独立 judge / `check()`），真实模型 E2E 未跑；状态机与 check 待主人过手
 - [ ] `coach-goals`（M2 后半）：目标录入 / 现状盘点 / 障碍 / 策略；设计见 [`modules/coach-goals.md`](modules/coach-goals.md)
 - [ ] `profile-serve` 延后 v1.x：边界已定，实现细节上云前再定；见 [`modules/gateway.md`](modules/gateway.md) §10；M2 不占时间
 - [ ] 习惯判定、评测集 v1、`goal_entry` seed eval、命中率统计、A/B 盲评第一轮（验收口径见 `modules/memory-*.md` / `modules/eval.md`）
