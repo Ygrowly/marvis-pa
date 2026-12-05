@@ -55,13 +55,45 @@ interface MemoryUpdateCommand extends MemoryOutputOptions {
   readonly reason?: string;
 }
 
+interface MemoryExtractCommand {
+  readonly action: 'extract';
+  readonly sessionId: string;
+  readonly fromSeq?: number;
+  readonly toSeq?: number;
+  readonly scopeType?: MemorySummary['scope_type'];
+  readonly scopeId?: string;
+  readonly json?: boolean;
+}
+
+interface ExtractRunSummary {
+  readonly id: string;
+  readonly session_id: string;
+  readonly from_event_id: string;
+  readonly to_event_id: string;
+  readonly trigger: string;
+  readonly status: 'running' | 'completed' | 'failed' | 'skipped';
+  readonly counts: {
+    readonly candidates_created: number;
+    readonly candidates_merged: number;
+    readonly conflicts_proposed: number;
+    readonly skipped_count: number;
+  };
+  readonly model: string | null;
+  readonly cost_usd: number | null;
+  readonly error: string | null;
+  readonly skip_reason: string | null;
+  readonly started_at: string;
+  readonly finished_at: string | null;
+}
+
 export type MemoryCommand =
   | MemoryListCommand
   | MemorySearchCommand
   | MemoryShowCommand
   | MemoryActionCommand
   | MemorySupersedeCommand
-  | MemoryUpdateCommand;
+  | MemoryUpdateCommand
+  | MemoryExtractCommand;
 
 const MEMORY_STATUSES = ['candidate', 'active', 'contested', 'superseded', 'archived'] as const;
 const MEMORY_KINDS = ['preference', 'fact', 'event', 'procedure'] as const;
@@ -88,6 +120,8 @@ export function parseMemoryArgs(args: readonly string[]): MemoryCommand | string
       return parseSupersede(rest);
     case 'update':
       return parseUpdate(rest);
+    case 'extract':
+      return parseExtract(rest);
     default:
       return memoryUsage();
   }
@@ -200,6 +234,31 @@ export async function runMemory(
       io.out(`updated ${command.id} (${result.memory.status})`);
       return 0;
     }
+    case 'extract': {
+      const result = await client.rpc<ExtractRunSummary>('memory.extract', {
+        session_id: command.sessionId,
+        ...(command.fromSeq === undefined ? {} : { from_seq: command.fromSeq }),
+        ...(command.toSeq === undefined ? {} : { to_seq: command.toSeq }),
+        ...(command.scopeType === undefined
+          ? {}
+          : { scope_type: command.scopeType, scope_id: command.scopeId }),
+      });
+      if (command.json === true) {
+        io.out(JSON.stringify(result, null, 2));
+      } else {
+        const counts = result.counts;
+        io.out(
+          `extract ${result.id} ${result.status} created=${counts.candidates_created} merged=${counts.candidates_merged} conflicts=${counts.conflicts_proposed} skipped=${counts.skipped_count} (${result.from_event_id} -> ${result.to_event_id})`,
+        );
+        if (result.error !== null) {
+          io.out(`error: ${result.error}`);
+        }
+        if (result.skip_reason !== null) {
+          io.out(`skip: ${result.skip_reason}`);
+        }
+      }
+      return result.status === 'failed' ? 1 : 0;
+    }
   }
 }
 
@@ -218,6 +277,7 @@ commands:
   pin <id>                       pin an active memory as a user contract
   unpin <id>                     remove a pinned contract
   update <id> [options]          edit content, importance, or sensitivity
+  extract <session_id> [options] run memory extraction for one session
 
 list options:
   --status candidate|active|contested|superseded|archived|all
@@ -243,6 +303,11 @@ update options:
   --importance <1-10>
   --sensitivity normal|sensitive
   --reason <text>
+  --json
+
+extract options:
+  --from <seq> --to <seq>        event range (default: whole log)
+  --scope user|project|agent --scope-id <id>
   --json`;
 }
 
@@ -515,6 +580,84 @@ function parseIdAndOptions(args: readonly string[]):
     id,
     ...(reason === undefined ? {} : { reason }),
     ...(includeSensitive ? { includeSensitive: true } : {}),
+    ...(json ? { json: true } : {}),
+  };
+}
+
+function parseExtract(args: readonly string[]): MemoryExtractCommand | string {
+  let sessionId: string | undefined;
+  let fromSeq: number | undefined;
+  let toSeq: number | undefined;
+  let scopeType: MemorySummary['scope_type'] | undefined;
+  let scopeId: string | undefined;
+  let json = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg === '--from' || arg === '--to') {
+      const raw = args[index + 1];
+      const parsed = Number(raw);
+      if (raw === undefined || !Number.isSafeInteger(parsed) || parsed < 0) {
+        return `invalid value for ${arg}: expected a non-negative integer`;
+      }
+      if (arg === '--from') {
+        fromSeq = parsed;
+      } else {
+        toSeq = parsed;
+      }
+      index += 1;
+      continue;
+    }
+    if (arg === '--scope') {
+      const value = args[index + 1];
+      if (!MEMORY_SCOPE_TYPES.includes(value as (typeof MEMORY_SCOPE_TYPES)[number])) {
+        return 'invalid value for --scope';
+      }
+      scopeType = value as MemorySummary['scope_type'];
+      index += 1;
+      continue;
+    }
+    if (arg === '--scope-id') {
+      const value = args[index + 1];
+      if (value === undefined || value.length === 0) {
+        return 'missing value for --scope-id';
+      }
+      scopeId = value;
+      index += 1;
+      continue;
+    }
+    if (arg?.startsWith('--') === true) {
+      return `unknown option: ${arg}`;
+    }
+    if (arg === undefined || arg.length === 0) {
+      return 'unexpected empty argument';
+    }
+    if (sessionId !== undefined) {
+      return 'unexpected extra argument';
+    }
+    sessionId = arg;
+  }
+
+  if (sessionId === undefined) {
+    return 'usage: marvis memory extract <session_id> [options]';
+  }
+  if ((scopeType === undefined) !== (scopeId === undefined)) {
+    return '--scope and --scope-id must be provided together';
+  }
+  if (fromSeq !== undefined && toSeq !== undefined && fromSeq > toSeq) {
+    return '--from must be less than or equal to --to';
+  }
+  return {
+    action: 'extract',
+    sessionId,
+    ...(fromSeq === undefined ? {} : { fromSeq }),
+    ...(toSeq === undefined ? {} : { toSeq }),
+    ...(scopeType === undefined ? {} : { scopeType }),
+    ...(scopeId === undefined ? {} : { scopeId }),
     ...(json ? { json: true } : {}),
   };
 }

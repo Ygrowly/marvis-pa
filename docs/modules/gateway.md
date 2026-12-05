@@ -1,7 +1,7 @@
 # gateway / cli / web / infra（入口与部署）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.22（2026-12-01，M2-1b 记忆 RPC + CLI 审核命令：`memory.*` 读 / 审核 / 取代 / pin / update；mutation 固定 `actor='user'`，敏感默认脱敏）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.25（2026-12-05，M2-3b 旧注入块投影接线：`TurnRunner` 读会话日志旧块，指令带 `replacements`；插件用核心 `surfaceOp replace` 改请求表面。修正注入准备时机口径：在 `run()` 内、`budget.prepare` 后、`executeTurn` 前）。v0.24（2026-12-03，M2-3 记忆注入接线 + `@marvis/memory-inject`）。v0.22（2026-12-01，M2-1b 记忆 RPC + CLI 审核命令：`memory.*` 读 / 审核 / 取代 / pin / update；mutation 固定 `actor='user'`，敏感默认脱敏）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -115,6 +115,17 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 - `memory.list` / `memory.search` 不传 scope 时只用 `user:owner`；project / agent scope 必须显式两个字段。
 - 无 memory store → `4010`；参数错误 → `-32602`；store 状态 / 权限 / tombstone 错误分别映射 `4092` / `4093` / `4094`。
 
+**M2-2 已实现（2026-12-02）**
+
+| 方法 | params | result | 说明 |
+|---|---|---|---|
+| `memory.extract` | `{session_id, from_seq?, to_seq?, scope_type?, scope_id?}` | `ExtractRun` | 同步跑一次 `manual` 抽取并返回 run 记录；未知会话日志 → `4004`；未配置抽取模型 → `4010` |
+
+- run 记录字段：`id / session_id / from_event_id / to_event_id / trigger / status / counts{candidates_created, candidates_merged, conflicts_proposed, skipped_count} / model / cost_usd / error / skip_reason / started_at / finished_at`。
+- 抽取失败是 run 状态（`failed`），不是 RPC 错误：模型 / 数据库故障时 RPC 仍返回 200 + run 记录，CLI 以退出码 1 表示 `failed`。
+- `session.archive` 在 active → archived 转换时后台触发 `session_end` 抽取，不阻塞 RPC 返回；重复 archive 不重复触发。
+- 启动补跑在 gateway 监听后后台执行：默认最多抽 10 个会话，扫描最近 50 个；没有新事件的会话不建 run 行。
+
 ### 3.2 SSE
 
 - `GET /api/v1/events?session_id=...`；Web 用 Cookie，CLI 用 Bearer + `fetch` 流（`EventSource` 不能自定义 header）。
@@ -182,6 +193,7 @@ CLI/Web                    gateway                              dsh / budget-gua
  │                            │ 6 await lock → budget.prepare        │
  │                            │      scan logs + pending             │
  │                            │      write directive ───────────────>│ turn/start: read once
+ │                            │ 6.5 memory.inject → write directive ─>│ first pre-step: prepend block
  │                            │ 7 session.run ──────────────────────>│ loop: pre-step check
  │<── SSE turn.start/step/... ─┤<──────── session events ─────────────┤ stop → turn/end hook:budget:*
  │                            │ 8 record(events) → pending           │
@@ -219,6 +231,7 @@ same session, second request → 409 session_busy（不排队）
 **预算 / provider / workspace**
 
 - 预算：gateway 算账 + 写 directive + 映射停止；插件 loop 内执行。字段与时序见 [`budget-guard.md`](budget-guard.md) §4 / §5。
+- 记忆注入：`TurnRunner` 在 `run()` 内、`budget.prepare` 之后、`executeTurn` 之前调 `MemoryInjectService`（检索 / 阈值 / 排序 / 预算，见 [`memory-inject.md`](memory-inject.md)），把结果写成 `<dshHome>/memory/inject-directives/<session>.json`；`@marvis/memory-inject` 在**本轮第一步** `agent/pre-step` 读一次，先按 `replacements` 用核心 `surfaceOp replace` 重写旧块，再把新块作为 `source.kind='memory-inject'` 的 UserMessage 插到用户消息前，并用 `appendPluginRecord` 写 `plugin:marvis/memory-inject` 追踪记录（ignorable）。空块也写指令（覆盖上一轮），回合结束兜底删除；注入失败只记日志，不失败回合。
 - 预算停止优先：`budget:*` + attempt 失败 → 429，失败进 `detail`。
 - provider：默认 `opencode-go`（pi-ai / OpenAI-compatible）→ `deepseek-v4.1-flash`；`MARVIS_PROVIDER` / `MARVIS_MODEL` 可覆盖。
 - 启动：读仓库根 `.env`；`MARVIS_WORKSPACE` 默认仓库根。
@@ -315,7 +328,7 @@ usage_daily (
 ### 6.1 CLI
 
 - 薄客户端：不内嵌 coach / 记忆 / 调度逻辑；全部走 gateway。
-- 已实现（M1-2）：`login` / `logout` / `config` / `chat` / `sessions` / `history` / `cancel` / `health` / `replay`；M2-1b 加 `memory list/search/show/confirm/reject/archive/forget/supersede/pin/unpin/update`（`memory list` 默认 `status=candidate`）；`today` / `dump` / `review` 随对应模块落地，不在 CLI 里先造假数据。
+- 已实现（M1-2）：`login` / `logout` / `config` / `chat` / `sessions` / `history` / `cancel` / `health` / `replay`；M2-1b 加 `memory list/search/show/confirm/reject/archive/forget/supersede/pin/unpin/update`（`memory list` 默认 `status=candidate`），M2-2 加 `memory extract`；`today` / `dump` / `review` 随对应模块落地，不在 CLI 里先造假数据。
 - 本地模式：默认 `http://127.0.0.1:8787`；URL 优先级 `--url` > `MARVIS_GATEWAY_URL` > config > 默认。
 - Token：`~/.config/marvis/config.json`（`MARVIS_CONFIG` / `--config` 可覆盖，`XDG_CONFIG_HOME` 可改根目录；POSIX 0600，Windows 继承 ACL）。token 只发给保存它的 URL，换 gateway 不带旧 token；不打印、不进 shell history。
 - 登录：`login` 先 `GET /auth/me` 判本地 / 密码模式；密码模式优先 `MARVIS_PASSWORD`，否则 TTY 隐藏输入。非 loopback 的 `http://` 会在发密码前警告明文传输（本地模式 / 局域网可用，远程应使用 HTTPS）。`logout` 只清本地 token（JWT 无状态，轮换 `AUTH_SECRET` 才全局失效）。
@@ -342,7 +355,7 @@ usage_daily (
 
 - 开发：`pnpm dev`（gateway + Vite，Web 5173 proxy `/api` → 8787）；`AUTH_MODE=local`；SQLite `data/marvis.db`；dsh 日志 `data/dsh/sessions/`。本地验证形态：`pnpm build` 后由 gateway 在 8787 同端口托管 `apps/web/dist`（gateway 仍以 tsx 运行）；生产容器 / Docker 见 M1-4。
 - 生产：`docker compose up -d --build`；`app` 容器；数据卷 `E:\marvis-data:/data`（Windows），workspace 卷 `E:\marvis-workspace:/workspace`；端口只发布到 `127.0.0.1:8787`。容器内 `HOST=0.0.0.0`，但 `AUTH_MODE=password`（`AUTH_SECRET` / `AUTH_PASSWORD_HASH` 由 `.env` 经 `env_file` 注入），不新增 local 豁免。`AUTH_COOKIE_SECURE=false` 只用于本地 HTTP。
-- 容器 profile：镜像内 `/opt/dsh-profile` 是 `sdk-minimal` 模板；entrypoint 在 `/data/dsh/profiles/sdk-minimal` 不存在时播种 `package.json` / `pnpm-workspace.yaml` / `cordis.yml` / `cordis.patch.yml`，并把 `node_modules` 软链到 `/opt/dsh-profile/node_modules`（不整目录复制，升级镜像时依赖自动跟随）。已有 profile 不覆盖，避免升级时丢用户配置。
+- 容器 profile：镜像内 `/opt/dsh-profile` 是 `sdk-minimal` 模板；entrypoint 在 `/data/dsh/profiles/sdk-minimal` 不存在时播种 `package.json` / `pnpm-workspace.yaml` / `cordis.yml` / `cordis.patch.yml`，并把 `node_modules` 软链到 `/opt/dsh-profile/node_modules`（不整目录复制，升级镜像时依赖自动跟随）。已有 profile 不覆盖，避免升级时丢用户配置；代价是旧卷升级后不会自动获得新插件（如 `@marvis/memory-inject`）。升级含新插件的镜像时，先备份再删除 / 重命名 `/data/dsh/profiles/sdk-minimal`（下次启动重新播种），或手动把镜像 `package.json` 里的 `@marvis/*` 依赖与 `cordis.patch.yml` 合并进卷内 profile；未做自动迁移（v1 已知限制）。
 - 访问：`http://127.0.0.1:8787`；手机 / 另一台机器用 Tailscale；不映射公网端口。
 - 备份：gateway 启动 + 每小时检查；当天 `daily-YYYY-MM-DD.tar.gz` 已存在则跳过（重启幂等）。内容：`VACUUM INTO` SQLite 快照 + `dsh/sessions` + `dsh/marvis` + profile 配置 allowlist + `manifest.json`；不复制 `.credentials.yaml` / `.env*` / `*.key` / `*.pem` / `node_modules`。输出到数据目录的 `backups/`（开发 `data/backups/`，Docker `E:\marvis-data\backups`）；保留最近 7 个 daily + 最近 4 个 ISO 周各最早一个；失败记日志、每小时 tick 重试，连续 2 次失败 `/health` 标 `backup:"degraded"`（顶层 `ok` 仍只反映 DB）。「日」按进程时区（容器由 compose 注入 `TZ`）。
 - 恢复：`pnpm restore <backup.tar.gz> --yes`（先停 gateway；健康端点有任何 HTTP 响应时拒绝执行，`--force` 跳过探测）；db 存在时先做 `pre-restore-*` 备份（不触发保留清理），再把 DB / sessions / marvis / profile 配置换成归档内容；旧数据留 `.pre-restore-<ts>` 副本。备份含个人信息，放本地 E 盘 / 加密盘；每季度演练一次。
@@ -440,6 +453,10 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-12-05：v0.25，M2-3b 旧注入块投影接线：`TurnRunner` 在注入准备时读本会话日志里仍在 surface 的旧块（≤20），指令新增 `replacements`；`@marvis/memory-inject` 在第一步 `agent/pre-step` 先用核心 `user/message` + `surfaceOp replace` 重写旧块，再插入新块；替换 trace 用 `plugin:marvis/memory-inject-replace`。修正文档时机：注入准备在 `run()` 内、`budget.prepare` 后、`executeTurn` 前，不是 `run()` 前。补 Docker 旧卷升级路径说明（profile 不自动迁移）。
+
+- 2026-12-03：v0.24，M2-3 记忆注入接线：`TurnRunner` 在 `run()` 内、`executeTurn` 前调 `MemoryInjectService`（active + scope + 阈值 + 加权排序 + 场景预算），把块写进 `<dshHome>/memory/inject-directives/<session>.json`（version=1，10 分钟过期，临时文件 + rename）；新增 `@marvis/memory-inject` 插件在第一步 `agent/pre-step` 注入 `source.kind='memory-inject'` 的 UserMessage 并写 `plugin:marvis/memory-inject` 插件记录（ignorable）；空块也写指令、读后即删、回合结束兜底删；注入准备失败写空指令覆盖并只记日志，不失败回合。profile / Dockerfile 加插件；根 `build` 补三个插件构建。验证：typecheck、lint、注入 / 指令 / 插件 / turn-runner / 抽取隔离单测，`verify:full`。
+- 2026-12-02：v0.23，M2-2 触发接线：新增 `memory.extract` RPC（同步 `manual` 抽取，返回 run 记录；失败是 run 状态不是 RPC 错误）；`session.archive` 在 active → archived 转换时后台触发 `session_end`；gateway 监听后后台启动补跑（默认 10 个会话 / 扫描 50 个，无新事件不建 run）。验证：typecheck、lint、458 tests、`verify:full`。
 - 2026-12-01：v0.22，M2-1b 记忆 RPC + CLI 审核命令：新增 `memory.list/get/search/confirm/reject/archive/forget/supersede/pin/unpin/update`；mutation 由 gateway 固定 `actor='user'`，`supersede` 同时 `confirmedByUser=true`；读与 mutation 默认脱敏，`include_sensitive=true` 才返回敏感原文；错误码加 `4010 memory_unavailable` / `4014 memory_not_found` / `4092 memory_state` / `4093 memory_permission` / `4094 memory_rejected`；CLI 加 `marvis memory ...`，`memory list` 默认 `status=candidate`。验证：typecheck、lint、memory RPC / CLI / app 单测、`verify:full`。
 - 2026-11-30：v0.21，M1-6 备份：gateway 启动 + 每小时检查，每天一个 `daily-YYYY-MM-DD.tar.gz`（重启幂等）；内容为 `VACUUM INTO` 只读快照 + `dsh/sessions` + `dsh/marvis` + profile 配置 allowlist + `manifest.json`，明确排除 `.credentials.yaml` / `.env*` / `*.key` / `*.pem` / `node_modules`；归档先写临时名再 rename；保留 7 日 + 4 个 ISO 周代表；连续 2 次失败 `/health` 标 `backup:"degraded"`；新增 `pnpm restore <archive> --yes`（pre-restore 备份不触发清理、同卷临时名交换、旧数据 `.pre-restore-<ts>`，健康端点有响应时拒绝）。验证：typecheck、lint、331 tests、`verify:full`；临时 gateway 与容器 E2E 均自动备份并完成宿主机恢复往返（review 修复后复跑）；PR #3 CI `verify` + `docker` 通过。
 - 2026-11-30：v0.20，M1-5 基础可观测：pino JSON 请求日志（request_id / status / duration / auth 元数据；redact 覆盖四层嵌套密钥，`err` 白名单序列化丢弃 HTTP `config` / `request`）；`onError` 记录 5xx stack 并返回 request_id；`/api/v1/usage?days=N` 从 dsh 日志异步重算 `usage_daily`（`totalTokens` 优先，与预算 `billedTokens` 对齐），`cost_usd` 恒 NULL；容器注入 `TZ`（默认 Asia/Shanghai）固定「日」边界；新增 `logger.ts` / `usage.ts` 与对应测试。验证：typecheck、lint、324 tests、smoke、临时 gateway 实跑；PR #2 CI `verify` + `docker` 通过。

@@ -168,6 +168,42 @@ describe('parseMemoryArgs', () => {
       includeSensitive: true,
     });
   });
+
+  it('parses extract with an optional range and scope', () => {
+    expect(parse(['extract', 'session-1'])).toEqual({
+      action: 'extract',
+      sessionId: 'session-1',
+    });
+    expect(
+      parse([
+        'extract',
+        'session-1',
+        '--from',
+        '2',
+        '--to',
+        '5',
+        '--scope',
+        'project',
+        '--scope-id',
+        'p1',
+        '--json',
+      ]),
+    ).toEqual({
+      action: 'extract',
+      sessionId: 'session-1',
+      fromSeq: 2,
+      toSeq: 5,
+      scopeType: 'project',
+      scopeId: 'p1',
+      json: true,
+    });
+    expect(parseMemoryArgs(['extract'])).toContain('usage: marvis memory extract');
+    expect(parseMemoryArgs(['extract', 'session-1', '--from', '5', '--to', '2'])).toContain(
+      'less than',
+    );
+    expect(parseMemoryArgs(['extract', 'session-1', '--scope', 'project'])).toContain('together');
+    expect(parseMemoryArgs(['extract', 'session-1', '--from', '-1'])).toContain('non-negative');
+  });
 });
 
 describe('runMemory', () => {
@@ -239,5 +275,67 @@ describe('runMemory', () => {
       params: { old_id: 'mem-1', new_id: 'mem-2' },
     });
     expect(out.join('\n')).toBe('superseded mem-1 -> mem-2 (active)');
+  });
+
+  it('runs extraction and reports the run record', async () => {
+    const run = {
+      id: 'mex-1',
+      session_id: 'session-1',
+      from_event_id: 'session-1:1',
+      to_event_id: 'session-1:3',
+      trigger: 'manual',
+      status: 'completed',
+      counts: {
+        candidates_created: 1,
+        candidates_merged: 0,
+        conflicts_proposed: 0,
+        skipped_count: 0,
+      },
+      model: 'fake-model',
+      cost_usd: null,
+      error: null,
+      skip_reason: null,
+      started_at: '2026-12-02T00:00:00.000Z',
+      finished_at: '2026-12-02T00:00:01.000Z',
+    };
+    const { client, calls } = clientFor(() => run);
+    const { io: commandIo, out } = io();
+
+    await expect(
+      runMemory(client, parse(['extract', 'session-1', '--from', '1']), commandIo),
+    ).resolves.toBe(0);
+    expect(calls[0]).toEqual({
+      method: 'memory.extract',
+      params: { session_id: 'session-1', from_seq: 1 },
+    });
+    expect(out.join('\n')).toContain('created=1');
+    expect(out.join('\n')).toContain('session-1:1 -> session-1:3');
+  });
+
+  it('returns 1 when the extraction run failed', async () => {
+    const { client } = clientFor(() => ({
+      id: 'mex-1',
+      session_id: 'session-1',
+      from_event_id: 'session-1:0',
+      to_event_id: 'session-1:3',
+      trigger: 'manual',
+      status: 'failed',
+      counts: {
+        candidates_created: 0,
+        candidates_merged: 0,
+        conflicts_proposed: 0,
+        skipped_count: 0,
+      },
+      model: 'fake-model',
+      cost_usd: null,
+      error: 'model_error',
+      skip_reason: null,
+      started_at: '2026-12-02T00:00:00.000Z',
+      finished_at: '2026-12-02T00:00:01.000Z',
+    }));
+    const { io: commandIo, out } = io();
+
+    await expect(runMemory(client, parse(['extract', 'session-1']), commandIo)).resolves.toBe(1);
+    expect(out.join('\n')).toContain('error: model_error');
   });
 });

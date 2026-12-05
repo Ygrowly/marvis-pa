@@ -1,5 +1,9 @@
 import type { MemoryDetail, MemoryEvidenceSummary, MemorySummary } from '@marvis/shared';
 import { isRecord, RPC_ERROR_CODES } from '@marvis/shared';
+import { isSafeSessionId } from './ids.js';
+import type { ExtractScope } from './memory-extract.js';
+import type { ExtractRunRecord } from './memory-extract-runs.js';
+import type { MemoryExtractRunner } from './memory-extract-service.js';
 import {
   MEMORY_KINDS,
   MEMORY_SCOPE_TYPES,
@@ -21,12 +25,14 @@ import {
   type SubjectType,
 } from './memory-store.js';
 import type { JsonRpcFailure, JsonRpcId, JsonRpcResponse } from './rpc.js';
+import { SessionLogNotFoundError } from './session-history.js';
 
 const MAX_MEMORY_LIST_LIMIT = 500;
 const MAX_MEMORY_SEARCH_LIMIT = 100;
 
 const MEMORY_GET_KEYS = ['id', 'include_sensitive'] as const;
 const MEMORY_ACTION_KEYS = ['id', 'reason', 'include_sensitive'] as const;
+const MEMORY_EXTRACT_KEYS = ['session_id', 'from_seq', 'to_seq', 'scope_type', 'scope_id'] as const;
 const MEMORY_UPDATE_KEYS = [
   'id',
   'content',
@@ -75,10 +81,13 @@ export async function handleMemoryRpc(
   id: JsonRpcId,
   params: unknown,
   memory: SqliteMemoryRepository | undefined,
+  extract?: MemoryExtractRunner,
 ): Promise<JsonRpcResponse> {
   switch (method) {
     case 'memory.list':
       return memoryList(id, params, memory);
+    case 'memory.extract':
+      return memoryExtract(id, params, extract);
     case 'memory.get':
       return memoryGet(id, params, memory);
     case 'memory.search':
@@ -125,6 +134,37 @@ async function memoryList(
     return success(id, { memories: memories.map(toApiMemory) });
   } catch (error) {
     return memoryFailure(id, error);
+  }
+}
+
+async function memoryExtract(
+  id: JsonRpcId,
+  params: unknown,
+  extract: MemoryExtractRunner | undefined,
+): Promise<JsonRpcResponse> {
+  if (extract === undefined) {
+    return memoryUnavailable(id);
+  }
+  const input = readExtractParams(params);
+  if (input === null) {
+    return failure(id, RPC_ERROR_CODES.invalidParams, 'Invalid params');
+  }
+
+  try {
+    const run = await extract.extractSession(input.sessionId, 'manual', {
+      ...(input.fromSeq === undefined ? {} : { fromSeq: input.fromSeq }),
+      ...(input.toSeq === undefined ? {} : { toSeq: input.toSeq }),
+      ...(input.scope === undefined ? {} : { scope: input.scope }),
+    });
+    return success(id, toApiExtractRun(run));
+  } catch (error) {
+    if (error instanceof SessionLogNotFoundError) {
+      return failure(id, RPC_ERROR_CODES.sessionNotFound, 'Session not found', {
+        session_id: error.sessionId,
+      });
+    }
+    console.warn(`memory.extract failed: ${errorMessage(error)}`);
+    return memoryUnavailable(id);
   }
 }
 
@@ -419,6 +459,55 @@ function readMemoryFilters(value: unknown, maxLimit: number): MemoryListOptions 
   };
 }
 
+function readExtractParams(value: unknown): {
+  sessionId: string;
+  fromSeq?: number;
+  toSeq?: number;
+  scope?: ExtractScope;
+} | null {
+  if (!hasOnlyKeys(value, MEMORY_EXTRACT_KEYS)) {
+    return null;
+  }
+  const sessionId = value.session_id;
+  if (typeof sessionId !== 'string' || !isSafeSessionId(sessionId)) {
+    return null;
+  }
+
+  const fromSeq = readOptionalSeq(value.from_seq);
+  const toSeq = readOptionalSeq(value.to_seq);
+  if (fromSeq === null || toSeq === null) {
+    return null;
+  }
+  if (fromSeq !== undefined && toSeq !== undefined && fromSeq > toSeq) {
+    return null;
+  }
+
+  const scopeType = readEnumValue(value.scope_type, MEMORY_SCOPE_TYPES);
+  const scopeId = value.scope_id;
+  if (
+    scopeType === null ||
+    (scopeId !== undefined &&
+      (typeof scopeId !== 'string' || scopeId.length === 0 || scopeId.length > 200)) ||
+    (scopeType === undefined) !== (scopeId === undefined)
+  ) {
+    return null;
+  }
+
+  return {
+    sessionId,
+    ...(fromSeq === undefined ? {} : { fromSeq }),
+    ...(toSeq === undefined ? {} : { toSeq }),
+    ...(scopeType === undefined ? {} : { scope: { type: scopeType, id: scopeId as string } }),
+  };
+}
+
+function readOptionalSeq(value: unknown): number | null | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 function readMemoryActionParams(
   value: unknown,
 ): { memoryId: string; reason?: string; includeSensitive: boolean } | null {
@@ -709,6 +798,29 @@ function toApiEvidence(evidence: MemoryEvidenceRecord): MemoryEvidenceSummary {
     session_ref: evidence.sessionRef,
     excerpt: evidence.excerpt,
     created_at: evidence.createdAt,
+  };
+}
+
+function toApiExtractRun(run: ExtractRunRecord) {
+  return {
+    id: run.id,
+    session_id: run.sessionId,
+    from_event_id: run.fromEventId,
+    to_event_id: run.toEventId,
+    trigger: run.trigger,
+    status: run.status,
+    counts: {
+      candidates_created: run.counts.candidatesCreated,
+      candidates_merged: run.counts.candidatesMerged,
+      conflicts_proposed: run.counts.conflictsProposed,
+      skipped_count: run.counts.skippedCount,
+    },
+    model: run.model,
+    cost_usd: run.costUsd,
+    error: run.error,
+    skip_reason: run.skipReason,
+    started_at: run.startedAt,
+    finished_at: run.finishedAt,
   };
 }
 

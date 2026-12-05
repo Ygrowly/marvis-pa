@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openGatewayDatabase } from './db.js';
+import { GATEWAY_SCHEMA_VERSION, openGatewayDatabase } from './db.js';
 import {
   computeConfidence,
   type MemoryCreateInput,
@@ -52,9 +52,9 @@ async function activeMemory(overrides: Partial<MemoryCreateInput> = {}) {
 }
 
 describe('schema', () => {
-  it('migrates to version 3 and creates the memory tables', () => {
+  it('migrates to the current schema and creates the memory tables', () => {
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number };
-    expect(Number(version.user_version)).toBe(3);
+    expect(Number(version.user_version)).toBe(GATEWAY_SCHEMA_VERSION);
     const tables = db
       .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name")
       .all() as unknown as Array<{ name: string }>;
@@ -64,6 +64,7 @@ describe('schema', () => {
     expect(names).toContain('memories_fts');
     expect(names).toContain('memory_rejections');
     expect(names).toContain('memory_audit');
+    expect(names).toContain('memory_extract_runs');
   });
 });
 

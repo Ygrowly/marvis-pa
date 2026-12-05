@@ -58,6 +58,7 @@ describe('openGatewayDatabase', () => {
         'memories_fts',
         'memory_rejections',
         'memory_audit',
+        'memory_extract_runs',
       ]),
     );
     db.close();
@@ -67,6 +68,35 @@ describe('openGatewayDatabase', () => {
       Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
     ).toBe(GATEWAY_SCHEMA_VERSION);
     db.close();
+  });
+
+  it('adds the memory extract run table when upgrading from version 3', () => {
+    const file = tempDatabasePath();
+    let db = openGatewayDatabase(file);
+    db.exec('DROP TABLE memory_extract_runs; PRAGMA user_version = 3;');
+    db.close();
+
+    db = openGatewayDatabase(file);
+    expect(tableNames(db)).toContain('memory_extract_runs');
+
+    const insert = db.prepare(`
+      INSERT INTO memory_extract_runs
+        (id, session_id, from_event_id, to_event_id, trigger, started_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    try {
+      expect(() =>
+        insert.run('run-1', 'session-1', 'session-1:0', 'session-1:9', 'manual', '2026-12-02'),
+      ).not.toThrow();
+      expect(() =>
+        insert.run('run-2', 'session-1', 'session-1:0', 'session-1:9', 'scheduled', '2026-12-02'),
+      ).toThrow();
+      expect(() =>
+        insert.run('run-1', 'session-1', 'session-1:0', 'session-1:9', 'manual', '2026-12-02'),
+      ).toThrow();
+    } finally {
+      db.close();
+    }
   });
 
   it('refuses a database from a newer schema version', () => {

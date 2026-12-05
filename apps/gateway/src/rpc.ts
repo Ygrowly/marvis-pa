@@ -1,6 +1,7 @@
 import { isRecord, RPC_ERROR_CODES } from '@marvis/shared';
 import { BudgetExtraError, type ExtraBudget } from './budget.js';
 import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
+import type { MemoryExtractRunner } from './memory-extract-service.js';
 import { handleMemoryRpc } from './memory-rpc.js';
 import type { SqliteMemoryRepository } from './memory-store.js';
 import {
@@ -56,6 +57,7 @@ export interface RpcDependencies {
   readonly chat?: ChatService;
   readonly history?: SessionHistoryReader;
   readonly memory?: SqliteMemoryRepository;
+  readonly extract?: MemoryExtractRunner;
 }
 
 /**
@@ -89,7 +91,7 @@ export async function handleRpc(
     case 'session.list':
       return listSessions(id, body.params, dependencies.sessions);
     case 'session.archive':
-      return archiveSession(id, body.params, dependencies.sessions);
+      return archiveSession(id, body.params, dependencies.sessions, dependencies.extract);
     case 'session.resume':
       return resumeSession(id, body.params, dependencies.sessions);
     case 'session.history':
@@ -101,6 +103,7 @@ export async function handleRpc(
     case 'memory.list':
     case 'memory.get':
     case 'memory.search':
+    case 'memory.extract':
     case 'memory.confirm':
     case 'memory.reject':
     case 'memory.archive':
@@ -109,7 +112,13 @@ export async function handleRpc(
     case 'memory.pin':
     case 'memory.unpin':
     case 'memory.update':
-      return handleMemoryRpc(body.method, id, body.params, dependencies.memory);
+      return handleMemoryRpc(
+        body.method,
+        id,
+        body.params,
+        dependencies.memory,
+        dependencies.extract,
+      );
     default:
       return failure(id, RPC_ERROR_CODES.methodNotFound, 'Method not found');
   }
@@ -141,6 +150,7 @@ async function archiveSession(
   id: JsonRpcId,
   params: unknown,
   repository: SessionRepository | undefined,
+  extract: MemoryExtractRunner | undefined,
 ): Promise<JsonRpcResponse> {
   if (repository === undefined) {
     return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session index unavailable');
@@ -151,7 +161,13 @@ async function archiveSession(
   }
 
   try {
-    return success(id, { archived: await repository.archiveSession(sessionId) });
+    const archived = await repository.archiveSession(sessionId);
+    // Only a real active -> archived transition is a session end; repeated
+    // archive calls must not spend another model run.
+    if (archived) {
+      extract?.extractOnSessionEnd(sessionId);
+    }
+    return success(id, { archived });
   } catch (error) {
     console.warn(`session.archive failed: ${errorMessage(error)}`);
     return failure(id, RPC_ERROR_CODES.sessionUnavailable, 'Session index unavailable');

@@ -5,7 +5,11 @@ import { AuthConfigError, authConfigFromEnv, createAuthService, isLoopbackHost }
 import { BackupRunner } from './backup.js';
 import { openGatewayDatabase } from './db.js';
 import { createHarness, resolveDshHome } from './harness.js';
-import { createLogger } from './logger.js';
+import { createLogger, messageLogger } from './logger.js';
+import { extractModelFromEnv } from './memory-extract-model.js';
+import { SqliteExtractRunRepository } from './memory-extract-runs.js';
+import { MemoryExtractService } from './memory-extract-service.js';
+import { MemoryInjectService } from './memory-inject.js';
 import { SqliteMemoryRepository } from './memory-store.js';
 import { indexTurnEvents, reconcileSessionIndex } from './session-index.js';
 import { resolveDataDir, resolveDbPath, SqliteSessionRepository } from './session-store.js';
@@ -45,6 +49,22 @@ if (auth.mode === 'local' && !isLoopbackHost(hostname)) {
 const db = openGatewayDatabase(resolveDbPath());
 const sessions = new SqliteSessionRepository(db);
 const memory = new SqliteMemoryRepository(db);
+const extractModel = extractModelFromEnv(process.env);
+const extract =
+  extractModel === null
+    ? undefined
+    : new MemoryExtractService({
+        dshHome: resolveDshHome(),
+        memory,
+        runs: new SqliteExtractRunRepository(db),
+        model: extractModel,
+        sessions,
+        logger: messageLogger(logger),
+      });
+if (extract === undefined) {
+  logger.info({}, 'memory extraction disabled: no provider key');
+}
+const inject = new MemoryInjectService({ memory, logger: messageLogger(logger) });
 const indexed = await reconcileSessionIndex(sessions, resolveDshHome());
 if (indexed.scanned > 0 || indexed.archived > 0 || indexed.skipped > 0) {
   logger.info({ ...indexed }, 'session index reconciled');
@@ -61,6 +81,8 @@ const app = createApp({
   harness,
   sessions,
   memory,
+  inject,
+  ...(extract === undefined ? {} : { extract }),
   auth,
   logger,
   onTurnEvents: (sessionId, events) => indexTurnEvents(sessions, sessionId, events),
@@ -71,6 +93,20 @@ const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
   logger.info({ hostname, port: info.port }, 'marvis gateway listening');
 });
 backup.start();
+
+// Catch-up runs after listening so a slow model never delays readiness.
+if (extract !== undefined) {
+  void extract
+    .catchUp()
+    .then((result) => {
+      if (result.scanned > 0) {
+        logger.info({ ...result }, 'memory extract catch-up');
+      }
+    })
+    .catch((error) => {
+      logger.warn({ err: error }, 'memory extract catch-up failed');
+    });
+}
 
 let shuttingDown = false;
 const shutdown = (signal: string) => {
