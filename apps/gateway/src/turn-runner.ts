@@ -4,6 +4,16 @@ import { mapSessionEvent, userCancelled } from './chat-events.js';
 import type { SessionEventBus } from './event-bus.js';
 import type { ChatHarness, ChatSession } from './harness.js';
 import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
+import {
+  DEFAULT_PROFILE,
+  type InjectedMemoryBlock,
+  type MemoryInjectRunner,
+} from './memory-inject.js';
+import {
+  buildMemoryInjectDirective,
+  removeMemoryInjectDirective,
+  writeMemoryInjectDirective,
+} from './memory-inject-directive.js';
 import type { RunGate } from './run-gate.js';
 import type { TurnEventIndexer } from './session-index.js';
 import { executeTurn, internalError } from './turn-executor.js';
@@ -76,6 +86,12 @@ export interface TurnRunnerOptions {
   readonly gate: RunGate;
   readonly events: SessionEventBus;
   readonly cancelDir: string;
+  /** Computes the per-turn memory block; omitted disables injection. */
+  readonly inject?: MemoryInjectRunner;
+  /** Handoff directory for `@marvis/memory-inject`; required when `inject` is set. */
+  readonly injectDir?: string;
+  /** Reads old injected blocks from this session's log; omitted means no rewrites. */
+  readonly readInjectedBlocks?: (sessionId: string) => Promise<readonly InjectedMemoryBlock[]>;
   /** Index-backed existence check for an explicit `session_id`; omitted means skip. */
   readonly sessionExists?: (sessionId: string) => Promise<boolean>;
   readonly turns?: TurnRegistry;
@@ -268,6 +284,10 @@ export class TurnRunner implements ChatService {
       );
       warnings.start();
 
+      // Injection is prepared for this turn only; the plugin consumes the
+      // directive at the first pre-step. A failure here must not fail the turn.
+      await this.prepareMemoryInjection(session.id, entry.turnId, text);
+
       const execution = await executeTurn(
         session,
         text,
@@ -317,8 +337,85 @@ export class TurnRunner implements ChatService {
       warnings?.dispose();
       budget.clear(session.id);
       this.removeCancel(session.id);
+      this.removeInjectDirective(session.id);
       entry.settle(outcome ?? internalError(session.id));
       release?.();
+    }
+  }
+
+  /**
+   * Build and hand off this turn's memory block. The plugin may already be
+   * waiting at the first pre-step once `run()` starts, so the directive is
+   * written before `executeTurn` is called.
+   */
+  private async prepareMemoryInjection(
+    sessionId: string,
+    turnId: string,
+    text: string,
+  ): Promise<void> {
+    const { inject, injectDir, readInjectedBlocks } = this.options;
+    if (inject === undefined || injectDir === undefined) {
+      return;
+    }
+    let previousBlocks: readonly InjectedMemoryBlock[] = [];
+    if (readInjectedBlocks !== undefined) {
+      try {
+        previousBlocks = await readInjectedBlocks(sessionId);
+      } catch {
+        // A missing/unreadable history only disables old-block updates; the
+        // new block is still worth injecting.
+        this.logger?.warn(`memory_inject_history_failed session=${sessionId} turn=${turnId}`);
+      }
+    }
+    try {
+      const result = await inject.inject({ sessionId, turnId, query: text, previousBlocks });
+      const directive = buildMemoryInjectDirective({
+        sessionId,
+        turnId,
+        now: this.now(),
+        result,
+      });
+      writeMemoryInjectDirective(injectDir, directive);
+    } catch {
+      // Injection is best-effort; the log line carries no memory content.
+      this.logger?.warn(`memory_inject_prepare_failed session=${sessionId} turn=${turnId}`);
+      // Overwrite any directive left by an earlier crashed turn: an empty block
+      // must never be replaced by a stale one.
+      try {
+        writeMemoryInjectDirective(
+          injectDir,
+          buildMemoryInjectDirective({
+            sessionId,
+            turnId,
+            now: this.now(),
+            result: {
+              block: '',
+              memoryIds: [],
+              scores: [],
+              tokens: 0,
+              profile: DEFAULT_PROFILE,
+              scenario: 'chat',
+              result: 'prepare_failed',
+              replacements: [],
+            },
+          }),
+        );
+      } catch {
+        // A failed cleanup is covered by the directive TTL and the next turn.
+      }
+    }
+  }
+
+  private removeInjectDirective(sessionId: string): void {
+    if (this.options.injectDir === undefined) {
+      return;
+    }
+    try {
+      removeMemoryInjectDirective(this.options.injectDir, sessionId);
+    } catch (error) {
+      this.logger?.warn(
+        `memory_inject_directive_clear_failed session=${sessionId} error=${errorMessage(error)}`,
+      );
     }
   }
 

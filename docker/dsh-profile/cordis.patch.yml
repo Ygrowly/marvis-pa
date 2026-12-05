@@ -21,6 +21,11 @@
         directivesDir: !!js dshHomePath('budget/directives')
         cancelDir: !!js dshHomePath('cancel/directives')
 
+    - id: memory-inject
+      name: '@marvis/memory-inject'
+      config:
+        directivesDir: !!js dshHomePath('memory/inject-directives')
+
     - id: marvis-tools
       name: '@marvis/marvis-tools'
       config:

@@ -15,6 +15,7 @@ COPY apps/web/package.json apps/web/
 COPY packages/shared/package.json packages/shared/
 COPY plugins/budget-guard/package.json plugins/budget-guard/
 COPY plugins/marvis-tools/package.json plugins/marvis-tools/
+COPY plugins/memory-inject/package.json plugins/memory-inject/
 RUN pnpm install --frozen-lockfile
 
 COPY . .

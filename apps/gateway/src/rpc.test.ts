@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BudgetExtraError } from './budget.js';
+import type { MemoryExtractRunner } from './memory-extract-service.js';
 import { handleRpc, RPC_ERROR_CODES } from './rpc.js';
 import { SessionLogNotFoundError } from './session-history.js';
 import type { SessionListOptions, SessionRecord, SessionRepository } from './session-store.js';
@@ -155,6 +156,30 @@ describe('handleRpc session methods', () => {
     await expect(
       handleRpc(request('session.archive', { session_id: '../s1' }), { sessions: repo }),
     ).resolves.toMatchObject({ error: { code: RPC_ERROR_CODES.invalidParams } });
+  });
+
+  it('triggers session_end extraction only on the archive transition', async () => {
+    const repo = createRepository([session('s1')]);
+    const seen: string[] = [];
+    const extract: MemoryExtractRunner = {
+      async extractSession() {
+        throw new Error('not used by session.archive');
+      },
+      extractOnSessionEnd(sessionId) {
+        seen.push(sessionId);
+      },
+    };
+
+    await handleRpc(request('session.archive', { session_id: 's1' }), {
+      sessions: repo,
+      extract,
+    });
+    await handleRpc(request('session.archive', { session_id: 's1' }), {
+      sessions: repo,
+      extract,
+    });
+
+    expect(seen).toEqual(['s1']);
   });
 
   it('resumes an indexed session and reports missing ones', async () => {

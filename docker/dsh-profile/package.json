@@ -20,6 +20,7 @@
     "@deepseek-ai/dsh-llm-pi-ai": "0.2.2-rc.5",
     "@deepseek-ai/dsh-timeout": "0.2.2-rc.5",
     "@marvis/budget-guard": "link:/app/plugins/budget-guard",
-    "@marvis/marvis-tools": "link:/app/plugins/marvis-tools"
+    "@marvis/marvis-tools": "link:/app/plugins/marvis-tools",
+    "@marvis/memory-inject": "link:/app/plugins/memory-inject"
   }
 }

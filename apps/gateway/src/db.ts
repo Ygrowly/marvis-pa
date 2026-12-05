@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
  * The module docs remain the specification for each table; this file only
  * sequences their DDL so session and memory share a single writer connection.
  */
-export const GATEWAY_SCHEMA_VERSION = 3;
+export const GATEWAY_SCHEMA_VERSION = 4;
 
 const SESSION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS gateway_sessions (
@@ -227,6 +227,48 @@ const MEMORY_GOVERNANCE_SCHEMA = `
   END;
 `;
 
+const MEMORY_EXTRACT_SCHEMA = `
+  -- v4: extraction runs are the audit/projection for memory-extract. The dsh
+  -- event log stays the session truth; this table records what was processed,
+  -- what it produced, and why a run stopped.
+  CREATE TABLE IF NOT EXISTS memory_extract_runs (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    from_event_id TEXT NOT NULL
+      CHECK (length(from_event_id) BETWEEN 1 AND 500),
+    to_event_id TEXT NOT NULL
+      CHECK (length(to_event_id) BETWEEN 1 AND 500),
+    trigger TEXT NOT NULL
+      CHECK (trigger IN ('session_end', 'manual', 'catch_up')),
+    status TEXT NOT NULL DEFAULT 'running'
+      CHECK (status IN ('running', 'completed', 'failed', 'skipped')),
+    candidates_created INTEGER NOT NULL DEFAULT 0
+      CHECK (candidates_created >= 0),
+    candidates_merged INTEGER NOT NULL DEFAULT 0
+      CHECK (candidates_merged >= 0),
+    conflicts_proposed INTEGER NOT NULL DEFAULT 0
+      CHECK (conflicts_proposed >= 0),
+    skipped_count INTEGER NOT NULL DEFAULT 0
+      CHECK (skipped_count >= 0),
+    -- Reasons only; never store memory or transcript content here.
+    skipped_reasons_json TEXT,
+    model TEXT,
+    cost_usd REAL
+      CHECK (cost_usd IS NULL OR cost_usd >= 0),
+    error TEXT
+      CHECK (error IS NULL OR length(error) <= 500),
+    skip_reason TEXT
+      CHECK (skip_reason IS NULL OR length(skip_reason) <= 200),
+    started_at TEXT NOT NULL,
+    finished_at TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS memory_extract_runs_session
+    ON memory_extract_runs(session_id, started_at DESC);
+  CREATE INDEX IF NOT EXISTS memory_extract_runs_status
+    ON memory_extract_runs(status, started_at DESC);
+`;
+
 interface Migration {
   readonly version: number;
   readonly sql: string;
@@ -236,6 +278,7 @@ const MIGRATIONS: readonly Migration[] = [
   { version: 1, sql: SESSION_SCHEMA },
   { version: 2, sql: MEMORY_SCHEMA },
   { version: 3, sql: MEMORY_GOVERNANCE_SCHEMA },
+  { version: 4, sql: MEMORY_EXTRACT_SCHEMA },
 ];
 
 /**

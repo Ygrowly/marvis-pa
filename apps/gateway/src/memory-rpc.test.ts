@@ -2,12 +2,15 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { MemoryDetail, MemorySearchHit, MemorySummary } from '@marvis/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openGatewayDatabase } from './db.js';
+import type { ExtractRunRecord } from './memory-extract-runs.js';
+import type { MemoryExtractRunner } from './memory-extract-service.js';
 import {
   type MemoryCreateInput,
   type MemoryEvidenceInput,
   SqliteMemoryRepository,
 } from './memory-store.js';
 import { handleRpc, RPC_ERROR_CODES } from './rpc.js';
+import { SessionLogNotFoundError } from './session-history.js';
 
 const dbs: DatabaseSync[] = [];
 
@@ -56,6 +59,30 @@ function resultOf<T>(response: Awaited<ReturnType<typeof handleRpc>>): T {
     throw new Error(`RPC failed: ${response.error.message}`);
   }
   return response.result as T;
+}
+
+function extractRun(overrides: Partial<ExtractRunRecord> = {}): ExtractRunRecord {
+  return {
+    id: 'mex-1',
+    sessionId: 'session-a',
+    fromEventId: 'session-a:0',
+    toEventId: 'session-a:3',
+    trigger: 'manual',
+    status: 'completed',
+    counts: {
+      candidatesCreated: 1,
+      candidatesMerged: 0,
+      conflictsProposed: 0,
+      skippedCount: 0,
+    },
+    model: 'fake-model',
+    costUsd: null,
+    error: null,
+    skipReason: null,
+    startedAt: '2026-12-02T00:00:00.000Z',
+    finishedAt: '2026-12-02T00:00:01.000Z',
+    ...overrides,
+  };
 }
 
 describe('handleRpc memory methods', () => {
@@ -304,5 +331,68 @@ describe('handleRpc memory methods', () => {
       const response = await handleRpc(request(method, params), { memory });
       expect(response).toMatchObject({ error: { code: RPC_ERROR_CODES.invalidParams } });
     }
+  });
+
+  it('runs memory.extract and returns the run record', async () => {
+    const calls: Array<{ sessionId: string; trigger: string; options: unknown }> = [];
+    const extract: MemoryExtractRunner = {
+      async extractSession(sessionId, trigger, options) {
+        calls.push({ sessionId, trigger, options });
+        return extractRun();
+      },
+      extractOnSessionEnd() {},
+    };
+
+    const response = await handleRpc(
+      request('memory.extract', { session_id: 'session-a', from_seq: 1, to_seq: 3 }),
+      { extract },
+    );
+    const result = resultOf<Record<string, unknown>>(response);
+
+    expect(result).toMatchObject({
+      id: 'mex-1',
+      session_id: 'session-a',
+      status: 'completed',
+      counts: { candidates_created: 1, skipped_count: 0 },
+    });
+    expect(calls).toEqual([
+      { sessionId: 'session-a', trigger: 'manual', options: { fromSeq: 1, toSeq: 3 } },
+    ]);
+  });
+
+  it('rejects malformed memory.extract params', async () => {
+    const extract: MemoryExtractRunner = {
+      async extractSession() {
+        return extractRun();
+      },
+      extractOnSessionEnd() {},
+    };
+    for (const params of [
+      {},
+      { session_id: '../escape' },
+      { session_id: 'session-a', from_seq: 3, to_seq: 2 },
+      { session_id: 'session-a', scope_type: 'project' },
+      { session_id: 'session-a', scope_id: 'owner' },
+      { session_id: 'session-a', extra: true },
+    ]) {
+      const response = await handleRpc(request('memory.extract', params), { extract });
+      expect(response).toMatchObject({ error: { code: RPC_ERROR_CODES.invalidParams } });
+    }
+  });
+
+  it('reports extraction as unavailable without a runner or a missing log', async () => {
+    const missing = await handleRpc(request('memory.extract', { session_id: 'session-a' }), {});
+    expect(missing).toMatchObject({ error: { code: RPC_ERROR_CODES.memoryUnavailable } });
+
+    const extract: MemoryExtractRunner = {
+      async extractSession(sessionId) {
+        throw new SessionLogNotFoundError(sessionId);
+      },
+      extractOnSessionEnd() {},
+    };
+    const notFound = await handleRpc(request('memory.extract', { session_id: 'session-a' }), {
+      extract,
+    });
+    expect(notFound).toMatchObject({ error: { code: RPC_ERROR_CODES.sessionNotFound } });
   });
 });
