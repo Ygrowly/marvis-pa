@@ -1,7 +1,7 @@
 # mastery（掌握度）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；方法论见 [`../METHODS.md`](../METHODS.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.6（2026-12-05，切片 1–4 已实现 + review 修复：schema v5 / profile / 断点 / 关键点 / 题卷 / 证据 / K 状态机 / RPC / CLI；关键点建议、题卷生成、独立 judge 与 `check()` 已接线；真实模型 E2E 未跑；关键路径待主人过手）。v0.5（2026-12-05，切片 4 实现）。v0.4（2026-12-05，切片 1–3 实现）。v0.3（2026-11-23，已对齐）。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.7（2026-12-05，切片 1–4 已实现 + review 修复：schema v5 / profile / 断点 / 关键点 / 题卷 / 证据 / K 状态机 / RPC / CLI；关键点建议、题卷生成、独立 judge 与 `check()` 已接线；真实 gateway + CLI 链路已用本地 fake provider 打通；真实模型 E2E 受 provider 月度配额阻塞；关键路径待主人过手）。v0.6（2026-12-05，切片 4 review 修复）。v0.5（2026-12-05，切片 4 实现）。v0.4（2026-12-05，切片 1–3 实现）。v0.3（2026-11-23，已对齐）。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -296,3 +296,4 @@ mastery_evidence (
 - 2026-12-05 v0.4：实现对齐。`breakpoints` 增加 `profile_snapshot_json`（profile 编辑只影响新断点，旧断点按快照解释）；`mastery_evidence` 增加 `contested_at` / `contest_reason`，明确 `contest` 是唯一允许的更新；`mode` 增加 `mixed`（闭卷一份证据覆盖多题型）。原因：`profile_version` 若无定义快照无法真正解释旧证据；`contest(reason)` 的理由需要落库。
 - 2026-12-05 v0.5：切片 4 实现。新增 `propose_key_points` / `generate_questions` / `check` 三个模型方法；generator 与 judge 分离，judge 输出只提供逐题分数与三维分数，coverage / stage / passed 全部由代码派生并重算；题目的 `target_stage` 不得高于关键点（store 强制）。无 schema 变更。原因：闭卷结论必须可审计，不能把「是否通过」交给模型自报；题卷阶段高于关键点会把证据阶段抬到未覆盖的能力级。真实模型 E2E 未跑。
 - 2026-12-05 v0.6：切片 4 review 修复。`check` 拒绝空白答案（服务层与 RPC 边界）；出题 prompt 的可用题型按 profile 动态生成，去掉硬编码 K1/K2 题型；artifact / external 首次达成 `mastered` 时写入 `last_checked_at` 作为复检排期锚点，修复下一次复检后 7→14 推进丢失。无 schema 变更。
+- 2026-12-05 v0.7：真实链路验证。真实 gateway + CLI 用本地 fake provider 走通 create → propose → keypoints → gen-questions → questions → check → due → summary，断点 K0 → K2；真实模型 E2E 在 OpenCode Go 端点发现缺少 `x-opencode-session` 会 400，补齐后遇账号月度配额 429，标记 BLOCKED。无 schema 变更。

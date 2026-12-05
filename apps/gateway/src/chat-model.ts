@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 /** One-call chat model boundary shared by memory extraction and mastery. */
 export interface ChatModelRequest {
   readonly system: string;
@@ -66,6 +68,9 @@ export function createOpenAiChatModel(options: OpenAiChatModelOptions): ChatMode
           headers: {
             'content-type': 'application/json',
             authorization: `Bearer ${options.apiKey}`,
+            // The OpenCode go endpoint rejects requests without a routing
+            // session id (HTTP 400 MissingSessionID).
+            'x-opencode-session': randomUUID(),
           },
           body: JSON.stringify({
             model: options.model,

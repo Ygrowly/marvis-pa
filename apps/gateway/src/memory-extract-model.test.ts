@@ -51,6 +51,7 @@ describe('createOpenAiExtractModel', () => {
     expect(captured[0]?.init.method).toBe('POST');
     const headers = captured[0]?.init.headers as Record<string, string> | undefined;
     expect(headers?.authorization).toBe('Bearer test-key');
+    expect(headers?.['x-opencode-session']).toMatch(/^[0-9a-f-]{36}$/);
     const body = JSON.parse(String(captured[0]?.init.body)) as {
       model: string;
       temperature: number;

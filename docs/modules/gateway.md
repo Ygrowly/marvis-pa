@@ -482,6 +482,7 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-12-05：v0.29，真实模型 E2E 发现 OpenCode go 端点缺少 `x-opencode-session` 时返回 `400 MissingSessionID`，共享 `chat-model` 改为每次请求发送 UUID。修复后 provider 探测变为 `429 GoUsageLimitError`（账号月度配额耗尽，约 10 天 2 小时后重置），真实模型 E2E 仍 `BLOCKED`。真实 gateway + CLI 链路改用本地 fake provider 走通 create → propose → keypoints → gen-questions → questions → check → due → summary，断点 K0 → K2。验证：`verify:full` PASS，60 files / 605 tests。
 - 2026-12-05：v0.28，M2-4 切片 4 review 修复：`mastery.check` 拒绝空白答案；`generate_questions` 的可用题型按 profile 动态给出；CLI `keypoints` / `questions` 接受 `propose --json` / `gen-questions --json` 的包装对象；artifact / external 首次 `mastered` 写 `last_checked_at` 锚点（`mastery-state`）。共享 `chat-model` 的错误类名统一为 `ChatModel*`，extract 通过别名保持 `instanceof`，请求错误文案由 label 保持。验证：typecheck、lint、60 files / 605 tests、`verify:full` PASS。真实模型 E2E `NOT RUN`。
 - 2026-12-05：v0.27，M2-4 切片 4：新增 `mastery.propose_key_points` / `generate_questions` / `check` 三个模型方法；`MasteryCheckService` 用独立 generator / judge 调用，判卷结果由代码按 rubric 与 coverage 规则重算；`save_questions` 强制题目阶段不高于关键点。共享 `chat-model` 适配层（extract 行为不变）。无 schema 变更。验证：typecheck、lint、60 files / 599 tests、`verify:full` PASS。真实模型 E2E `NOT RUN`。
 - 2026-12-05：v0.26，M2-4 mastery 接线：schema v5（5 张表 + 4 个模板）；`SqliteMasteryRepository` + `mastery-state` 纯状态机；`mastery.*` RPC 15 个方法与 `marvis mastery` CLI。错误码新增 `4020 mastery_unavailable` / `4024 mastery_not_found` / `4095 mastery_state`。闭卷题卷生成与独立 judge 留切片 4，`NOT RUN`。验证：typecheck、lint、58 files / 574 tests、`verify:full` PASS。
