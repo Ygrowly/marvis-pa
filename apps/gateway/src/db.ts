@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
  * The module docs remain the specification for each table; this file only
  * sequences their DDL so session and memory share a single writer connection.
  */
-export const GATEWAY_SCHEMA_VERSION = 6;
+export const GATEWAY_SCHEMA_VERSION = 7;
 
 const SESSION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS gateway_sessions (
@@ -476,6 +476,82 @@ const COACH_GOALS_SCHEMA = `
     ON strategies(obstacle_id, status);
 `;
 
+const EVAL_SCHEMA = `
+  -- v7: eval sets are immutable once written; runs pin set version and inputs
+  -- so a later score can be compared with the same baseline.
+  CREATE TABLE IF NOT EXISTS eval_sets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+      CHECK (length(name) BETWEEN 1 AND 100),
+    version INTEGER NOT NULL
+      CHECK (version >= 1),
+    cases_json TEXT NOT NULL,
+    rubric_json TEXT,
+    judge_config_json TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (name, version)
+  );
+  CREATE INDEX IF NOT EXISTS eval_sets_name_version
+    ON eval_sets(name, version DESC);
+
+  CREATE TABLE IF NOT EXISTS eval_runs (
+    id TEXT PRIMARY KEY,
+    set_id TEXT NOT NULL REFERENCES eval_sets(id),
+    set_version INTEGER NOT NULL
+      CHECK (set_version >= 1),
+    agent_version TEXT NOT NULL
+      CHECK (length(agent_version) BETWEEN 1 AND 200),
+    model TEXT NOT NULL
+      CHECK (length(model) BETWEEN 1 AND 200),
+    prompt_versions_json TEXT NOT NULL,
+    judge_model TEXT,
+    results_json TEXT NOT NULL,
+    pass_rate REAL NOT NULL
+      CHECK (pass_rate >= 0 AND pass_rate <= 1),
+    score REAL
+      CHECK (score IS NULL OR (score >= 0 AND score <= 1)),
+    latency_ms INTEGER
+      CHECK (latency_ms IS NULL OR latency_ms >= 0),
+    cost_usd REAL
+      CHECK (cost_usd IS NULL OR cost_usd >= 0),
+    gate_status TEXT NOT NULL DEFAULT 'not_applicable'
+      CHECK (gate_status IN ('pass', 'fail', 'not_applicable')),
+    gate_notes TEXT
+      CHECK (gate_notes IS NULL OR length(gate_notes) <= 500),
+    status TEXT NOT NULL DEFAULT 'running'
+      CHECK (status IN ('running', 'completed', 'failed')),
+    started_at TEXT NOT NULL,
+    finished_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS eval_runs_set
+    ON eval_runs(set_id, started_at DESC);
+
+  CREATE TABLE IF NOT EXISTS badcases (
+    id TEXT PRIMARY KEY,
+    source_type TEXT NOT NULL
+      CHECK (source_type IN ('user', 'eval', 'production', 'timing', 'mastery')),
+    source_ref TEXT,
+    expected TEXT NOT NULL,
+    actual TEXT NOT NULL,
+    severity TEXT NOT NULL
+      CHECK (severity IN ('P0', 'P1', 'P2')),
+    attribution TEXT
+      CHECK (attribution IS NULL OR attribution IN (
+        'prompt', 'schema', 'tool', 'memory', 'model', 'data', 'other'
+      )),
+    fix_ref TEXT,
+    regression_set_id TEXT,
+    regression_case_id TEXT,
+    status TEXT NOT NULL DEFAULT 'open'
+      CHECK (status IN ('open', 'fixed', 'verified', 'closed', 'wontfix')),
+    note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS badcases_status_severity
+    ON badcases(status, severity, created_at DESC);
+`;
+
 interface Migration {
   readonly version: number;
   readonly sql: string;
@@ -487,6 +563,7 @@ const MIGRATIONS: readonly Migration[] = [
   { version: 4, sql: MEMORY_EXTRACT_SCHEMA },
   { version: 5, sql: MASTERY_SCHEMA },
   { version: 6, sql: COACH_GOALS_SCHEMA },
+  { version: 7, sql: EVAL_SCHEMA },
 ];
 
 /**

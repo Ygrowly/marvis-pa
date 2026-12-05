@@ -17,6 +17,7 @@ import type { BackupStatus } from './backup.js';
 import { BudgetLedger, type ChatBudget } from './budget.js';
 import { resolveCancelDir } from './cancel.js';
 import type { SqliteCoachGoalsRepository } from './coach-goals-store.js';
+import type { SqliteEvalRepository } from './eval-store.js';
 import { SessionEventBus } from './event-bus.js';
 import { type ChatHarness, createHarness, resolveDshHome } from './harness.js';
 import { isSafeSessionId } from './ids.js';
@@ -51,6 +52,7 @@ type AppOptions = {
   mastery?: SqliteMasteryRepository;
   masteryCheck?: MasteryCheckRunner;
   coach?: SqliteCoachGoalsRepository;
+  eval?: SqliteEvalRepository;
   inject?: MemoryInjectRunner;
   /** Overrides `<dshHome>/memory/inject-directives`; tests pass a temp dir. */
   injectDir?: string;
@@ -352,6 +354,7 @@ export function createApp(options: AppOptions = {}) {
         mastery: options.mastery,
         masteryCheck: options.masteryCheck,
         coach: options.coach,
+        eval: options.eval,
       }),
     );
   });

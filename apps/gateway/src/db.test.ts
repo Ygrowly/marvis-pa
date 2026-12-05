@@ -169,7 +169,7 @@ describe('openGatewayDatabase', () => {
     db = openGatewayDatabase(file);
     expect(
       Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
-    ).toBe(6);
+    ).toBe(7);
     expect(tableNames(db)).toEqual(
       expect.arrayContaining([
         'mastery_profiles',
@@ -195,6 +195,8 @@ describe('openGatewayDatabase', () => {
     const file = tempDatabasePath();
     let db = openGatewayDatabase(file);
     db.exec(`
+      INSERT INTO usage_daily (day, requests, input_tokens, output_tokens, updated_at)
+      VALUES ('2026-12-05', 1, 2, 3, '2026-12-05T00:00:00.000Z');
       DROP TABLE strategies;
       DROP TABLE obstacles;
       DROP TABLE goals;
@@ -205,8 +207,30 @@ describe('openGatewayDatabase', () => {
     db = openGatewayDatabase(file);
     expect(
       Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
-    ).toBe(6);
+    ).toBe(7);
     expect(tableNames(db)).toEqual(expect.arrayContaining(['goals', 'obstacles', 'strategies']));
+    expect(db.prepare("SELECT requests FROM usage_daily WHERE day = '2026-12-05'").get()).toEqual({
+      requests: 1,
+    });
+    db.close();
+  });
+
+  it('adds the eval tables when upgrading from version 6', () => {
+    const file = tempDatabasePath();
+    let db = openGatewayDatabase(file);
+    db.exec(`
+      DROP TABLE badcases;
+      DROP TABLE eval_runs;
+      DROP TABLE eval_sets;
+      PRAGMA user_version = 6;
+    `);
+    db.close();
+
+    db = openGatewayDatabase(file);
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(7);
+    expect(tableNames(db)).toEqual(expect.arrayContaining(['eval_sets', 'eval_runs', 'badcases']));
     db.close();
   });
 });

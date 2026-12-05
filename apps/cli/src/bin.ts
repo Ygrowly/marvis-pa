@@ -20,6 +20,7 @@ import {
   resolveConfigPath,
   resolveEffectiveConfig,
 } from './config.js';
+import { evalUsage, parseEvalArgs, runEval } from './eval.js';
 import { masteryUsage, parseMasteryArgs, runMastery } from './mastery.js';
 import { memoryUsage, parseMemoryArgs, runMemory } from './memory.js';
 import { formatReplaySummary, replaySession } from './replay.js';
@@ -248,6 +249,14 @@ async function dispatch(
       }
       return runCoach(client, command, io);
     }
+    case 'eval': {
+      const command = parseEvalArgs(rest);
+      if (typeof command === 'string') {
+        io.err(command);
+        return 2;
+      }
+      return runEval(client, command, io);
+    }
     case 'health': {
       if (rest.length > 0) {
         io.err('usage: marvis health');
@@ -422,6 +431,8 @@ function commandUsage(command: string): string {
       return masteryUsage();
     case 'coach':
       return coachUsage();
+    case 'eval':
+      return evalUsage();
     case 'login':
       return 'usage: marvis login';
     case 'logout':
@@ -454,6 +465,7 @@ commands:
   memory <command>           inspect or review memories
   mastery <command>          manage breakpoints, evidence, and due checks
   coach <command>            manage goals, obstacles, and strategies
+  eval <command>             run deterministic eval sets and A/B comparisons
   health                     gateway health
   replay <session.jsonl>     summarize a dsh session log
   help                       show this help
