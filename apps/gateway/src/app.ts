@@ -20,6 +20,7 @@ import { SessionEventBus } from './event-bus.js';
 import { type ChatHarness, createHarness, resolveDshHome } from './harness.js';
 import { isSafeSessionId } from './ids.js';
 import { createLogger, type Logger, messageLogger } from './logger.js';
+import type { SqliteMasteryRepository } from './mastery-store.js';
 import type { MemoryExtractRunner } from './memory-extract-service.js';
 import type { MemoryInjectRunner } from './memory-inject.js';
 import { readInjectedBlocks as readSessionInjectedBlocks } from './memory-inject-history.js';
@@ -45,6 +46,7 @@ type AppOptions = {
   sessions?: SessionRepository;
   memory?: SqliteMemoryRepository;
   extract?: MemoryExtractRunner;
+  mastery?: SqliteMasteryRepository;
   inject?: MemoryInjectRunner;
   /** Overrides `<dshHome>/memory/inject-directives`; tests pass a temp dir. */
   injectDir?: string;
@@ -343,6 +345,7 @@ export function createApp(options: AppOptions = {}) {
         history,
         memory: options.memory,
         extract: options.extract,
+        mastery: options.mastery,
       }),
     );
   });

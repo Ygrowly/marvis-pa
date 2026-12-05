@@ -19,6 +19,7 @@ import {
   resolveConfigPath,
   resolveEffectiveConfig,
 } from './config.js';
+import { masteryUsage, parseMasteryArgs, runMastery } from './mastery.js';
 import { memoryUsage, parseMemoryArgs, runMemory } from './memory.js';
 import { formatReplaySummary, replaySession } from './replay.js';
 import { promptPassword } from './secret.js';
@@ -230,6 +231,14 @@ async function dispatch(
       }
       return runMemory(client, command, io);
     }
+    case 'mastery': {
+      const command = parseMasteryArgs(rest);
+      if (typeof command === 'string') {
+        io.err(command);
+        return 2;
+      }
+      return runMastery(client, command, io);
+    }
     case 'health': {
       if (rest.length > 0) {
         io.err('usage: marvis health');
@@ -400,6 +409,8 @@ function commandUsage(command: string): string {
       return 'usage: marvis cancel <turn_id>';
     case 'memory':
       return memoryUsage();
+    case 'mastery':
+      return masteryUsage();
     case 'login':
       return 'usage: marvis login';
     case 'logout':
@@ -430,6 +441,7 @@ commands:
   history <session_id>       show a session transcript
   cancel <turn_id>           request cancellation of a running turn
   memory <command>           inspect or review memories
+  mastery <command>          manage breakpoints, evidence, and due checks
   health                     gateway health
   replay <session.jsonl>     summarize a dsh session log
   help                       show this help

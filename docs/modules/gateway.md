@@ -1,7 +1,7 @@
 # gateway / cli / web / infra（入口与部署）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.25（2026-12-05，M2-3b 旧注入块投影接线：`TurnRunner` 读会话日志旧块，指令带 `replacements`；插件用核心 `surfaceOp replace` 改请求表面。修正注入准备时机口径：在 `run()` 内、`budget.prepare` 后、`executeTurn` 前）。v0.24（2026-12-03，M2-3 记忆注入接线 + `@marvis/memory-inject`）。v0.22（2026-12-01，M2-1b 记忆 RPC + CLI 审核命令：`memory.*` 读 / 审核 / 取代 / pin / update；mutation 固定 `actor='user'`，敏感默认脱敏）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.26（2026-12-05，M2-4 mastery 接线：schema v5、4 个 profile 模板、断点 / 关键点 / 题卷 / 证据 / K 状态机、`mastery.*` RPC 与 `marvis mastery` CLI；闭卷生成 + judge 待做）。v0.25（2026-12-05，M2-3b 旧注入块投影接线：`TurnRunner` 读会话日志旧块，指令带 `replacements`；插件用核心 `surfaceOp replace` 改请求表面。修正注入准备时机口径：在 `run()` 内、`budget.prepare` 后、`executeTurn` 前）。v0.24（2026-12-03，M2-3 记忆注入接线 + `@marvis/memory-inject`）。v0.22（2026-12-01，M2-1b 记忆 RPC + CLI 审核命令：`memory.*` 读 / 审核 / 取代 / pin / update；mutation 固定 `actor='user'`，敏感默认脱敏）。决定：本地优先、云就绪；v1 入口 CLI + Web；gateway 用 Hono 薄 BFF，不用开源网关产品当底座。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -24,7 +24,7 @@
 - `GET /api/v1/events?session_id=...`：SSE；
 - `GET /api/v1/health` / `GET /api/v1/usage`；
 - `POST /api/v1/auth/login` / `logout` / `GET /me`；
-- JSON-RPC 方法：`session.list/resume/archive/history`、`chat.send/cancel`；coach 方法按模块挂载；
+- JSON-RPC 方法：`session.list/resume/archive/history`、`chat.send/cancel`、`memory.*`、`mastery.*`；coach 方法按模块挂载；
 - CLI 命令；Web 路由。
 
 ## 2. 形态与进程模型
@@ -57,7 +57,7 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 - `chat.send` 带 `client_msg_id`；同一 id 重试不重复起 turn（幂等）。
 - `chat.send` 参数含 `text` / `client_msg_id` / `session_id?` / `extra_budget?`；`extra_budget` 的语义与校验见 [`budget-guard.md`](budget-guard.md)，gateway 只做透传与硬上限校验。
 - `chat.send` 返回 `{turn_id, session_id}`，正文走 SSE；不把长 turn 挂在单个 HTTP 请求上。
-- v1 方法：`session.list` / `session.resume` / `session.archive` / `session.history`、`chat.send` / `chat.cancel`、`memory.*`；新会话由 `chat.send` 不带 `session_id` 时创建（不提前建空会话）。coach 方法（`plan.get` / `review.get` / `issue.list`）随模块上线挂载。
+- v1 方法：`session.list` / `session.resume` / `session.archive` / `session.history`、`chat.send` / `chat.cancel`、`memory.*`、`mastery.*`；新会话由 `chat.send` 不带 `session_id` 时创建（不提前建空会话）。coach 方法（`plan.get` / `review.get` / `issue.list`）随模块上线挂载。
 - 不做 `session.create`：空会话没有 dsh 日志，索引无法自洽；首次 `chat.send` 创建。
 - 方法名稳定；破坏性改动走 `/api/v2`。
 
@@ -125,6 +125,30 @@ Web (React)┴─ HTTP/JSON-RPC + SSE → Hono gateway → dsh agent + plugins
 - 抽取失败是 run 状态（`failed`），不是 RPC 错误：模型 / 数据库故障时 RPC 仍返回 200 + run 记录，CLI 以退出码 1 表示 `failed`。
 - `session.archive` 在 active → archived 转换时后台触发 `session_end` 抽取，不阻塞 RPC 返回；重复 archive 不重复触发。
 - 启动补跑在 gateway 监听后后台执行：默认最多抽 10 个会话，扫描最近 50 个；没有新事件的会话不建 run 行。
+
+**M2-4 已实现（2026-12-05，切片 1–3）**
+
+| 方法 | params | result | 说明 |
+|---|---|---|---|
+| `mastery.profile_list` | — | `Profile[]` | 4 个模板 + 用户 clone；模板只读 |
+| `mastery.profile_clone` | `{template_id, new_id, name?}` | `Profile` | `new_id` 匹配 `[a-z0-9][a-z0-9._-]*`；重复 → `4095` |
+| `mastery.profile_update` | `{id, patch}` | `Profile` | 模板不可改；版本 +1；只影响新断点 |
+| `mastery.create_breakpoint` | `{goal_id, title, profile_id}` | `Breakpoint` | 创建时冻结 profile 定义；`goal_id` 只做非空校验 |
+| `mastery.get` | `{id}` | `{breakpoint, key_points, questions, evidence}` | 未知 id → `4024` |
+| `mastery.list` | `{goal_id?, status?}` | `Breakpoint[]` | `status` 非法 → `-32602` |
+| `mastery.confirm_key_points` | `{breakpoint_id, key_points[]}` | `KeyPoint[]` | 3–7 个；确认后旧 active 归档、旧题卷失效 |
+| `mastery.key_points` | `{breakpoint_id, include_archived?}` | `KeyPoint[]` | |
+| `mastery.save_questions` | `{breakpoint_id, questions[]}` | `Question[]` | 5–10 题；覆盖全部关键点；K2 关键点至少 1 道 K2 题 |
+| `mastery.questions` | `{breakpoint_id, include_inactive?}` | `Question[]` | |
+| `mastery.attach_evidence` | `{breakpoint_id, evidence_type, source_refs[], ...}` | `{evidence, breakpoint}` | `closed_book`→K1/K2（需 coverage/judge/rubric/score），`artifact`→K3，`external`→K4（需反思 note） |
+| `mastery.evidence` | `{breakpoint_id}` | `Evidence[]` | 只读 |
+| `mastery.contest` | `{evidence_id, reason}` | `{evidence, breakpoint}` | 证据 `contested=1`，断点降为 `contested`，3 天内重检 |
+| `mastery.due` | `{within_days?}` | `Breakpoint[]` | 默认 7；按 `next_check_at` 升序 |
+| `mastery.summary` | `{goal_id}` | `{total, by_status, by_stage, due_now, breakpoints[]}` | 只读聚合 |
+
+- 无 mastery store → `4020`；未知断点 / evidence / profile → `4024`；参数 / 状态机错误 → `-32602` / `4095`。
+- 闭卷证据的 `passed=true` 在 store 内硬校验：coverage 覆盖全部 active 关键点、core 全过、score ≥0.8、`judge_model` / `rubric_version` 必填；失败证据允许留痕。
+- CLI：`marvis mastery profiles|clone|create|show|keypoints|questions|attach|due|summary|contest`；文件输入用 `--file <json>`。
 
 ### 3.2 SSE
 
@@ -453,6 +477,7 @@ usage_daily (
 
 ## 12. 变更记录
 
+- 2026-12-05：v0.26，M2-4 mastery 接线：schema v5（5 张表 + 4 个模板）；`SqliteMasteryRepository` + `mastery-state` 纯状态机；`mastery.*` RPC 15 个方法与 `marvis mastery` CLI。错误码新增 `4020 mastery_unavailable` / `4024 mastery_not_found` / `4095 mastery_state`。闭卷题卷生成与独立 judge 留切片 4，`NOT RUN`。验证：typecheck、lint、58 files / 574 tests、`verify:full` PASS。
 - 2026-12-05：v0.25，M2-3b 旧注入块投影接线：`TurnRunner` 在注入准备时读本会话日志里仍在 surface 的旧块（≤20），指令新增 `replacements`；`@marvis/memory-inject` 在第一步 `agent/pre-step` 先用核心 `user/message` + `surfaceOp replace` 重写旧块，再插入新块；替换 trace 用 `plugin:marvis/memory-inject-replace`。修正文档时机：注入准备在 `run()` 内、`budget.prepare` 后、`executeTurn` 前，不是 `run()` 前。补 Docker 旧卷升级路径说明（profile 不自动迁移）。
 
 - 2026-12-03：v0.24，M2-3 记忆注入接线：`TurnRunner` 在 `run()` 内、`executeTurn` 前调 `MemoryInjectService`（active + scope + 阈值 + 加权排序 + 场景预算），把块写进 `<dshHome>/memory/inject-directives/<session>.json`（version=1，10 分钟过期，临时文件 + rename）；新增 `@marvis/memory-inject` 插件在第一步 `agent/pre-step` 注入 `source.kind='memory-inject'` 的 UserMessage 并写 `plugin:marvis/memory-inject` 插件记录（ignorable）；空块也写指令、读后即删、回合结束兜底删；注入准备失败写空指令覆盖并只记日志，不失败回合。profile / Dockerfile 加插件；根 `build` 补三个插件构建。验证：typecheck、lint、注入 / 指令 / 插件 / turn-runner / 抽取隔离单测，`verify:full`。

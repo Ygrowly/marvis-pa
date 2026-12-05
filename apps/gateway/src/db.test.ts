@@ -152,4 +152,42 @@ describe('openGatewayDatabase', () => {
     ]);
     db.close();
   });
+
+  it('adds the mastery tables and templates when upgrading from version 4', () => {
+    const file = tempDatabasePath();
+    let db = openGatewayDatabase(file);
+    db.exec(`
+      DROP TABLE mastery_evidence;
+      DROP TABLE mastery_questions;
+      DROP TABLE breakpoint_key_points;
+      DROP TABLE breakpoints;
+      DROP TABLE mastery_profiles;
+      PRAGMA user_version = 4;
+    `);
+    db.close();
+
+    db = openGatewayDatabase(file);
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(5);
+    expect(tableNames(db)).toEqual(
+      expect.arrayContaining([
+        'mastery_profiles',
+        'breakpoints',
+        'breakpoint_key_points',
+        'mastery_questions',
+        'mastery_evidence',
+      ]),
+    );
+    const templates = db
+      .prepare('SELECT id FROM mastery_profiles WHERE is_template = 1 ORDER BY id')
+      .all() as unknown as Array<{ id: string }>;
+    expect(templates.map((row) => row.id)).toEqual([
+      'generic',
+      'interview',
+      'reading',
+      'technical',
+    ]);
+    db.close();
+  });
 });
