@@ -169,7 +169,7 @@ describe('openGatewayDatabase', () => {
     db = openGatewayDatabase(file);
     expect(
       Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
-    ).toBe(5);
+    ).toBe(6);
     expect(tableNames(db)).toEqual(
       expect.arrayContaining([
         'mastery_profiles',
@@ -188,6 +188,25 @@ describe('openGatewayDatabase', () => {
       'reading',
       'technical',
     ]);
+    db.close();
+  });
+
+  it('adds the coach-goals tables when upgrading from version 5', () => {
+    const file = tempDatabasePath();
+    let db = openGatewayDatabase(file);
+    db.exec(`
+      DROP TABLE strategies;
+      DROP TABLE obstacles;
+      DROP TABLE goals;
+      PRAGMA user_version = 5;
+    `);
+    db.close();
+
+    db = openGatewayDatabase(file);
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(6);
+    expect(tableNames(db)).toEqual(expect.arrayContaining(['goals', 'obstacles', 'strategies']));
     db.close();
   });
 });

@@ -12,12 +12,15 @@ export const RPC_ERROR_CODES = {
   memoryNotFound: 4014,
   masteryUnavailable: 4020,
   masteryNotFound: 4024,
+  coachUnavailable: 4030,
+  coachNotFound: 4034,
   sessionBusy: 4090,
   clientMsgInUse: 4091,
   memoryState: 4092,
   memoryPermission: 4093,
   memoryRejected: 4094,
   masteryState: 4095,
+  coachState: 4096,
 } as const;
 
 export type RpcErrorKind =
@@ -32,12 +35,15 @@ export type RpcErrorKind =
   | 'memory_not_found'
   | 'mastery_unavailable'
   | 'mastery_not_found'
+  | 'coach_unavailable'
+  | 'coach_not_found'
   | 'session_busy'
   | 'client_msg_id_in_use'
   | 'memory_state'
   | 'memory_permission'
   | 'memory_rejected'
   | 'mastery_state'
+  | 'coach_state'
   | 'unknown';
 
 export interface RpcErrorPayload {
@@ -174,6 +180,10 @@ export function rpcErrorKind(code: number): RpcErrorKind {
       return 'mastery_unavailable';
     case RPC_ERROR_CODES.masteryNotFound:
       return 'mastery_not_found';
+    case RPC_ERROR_CODES.coachUnavailable:
+      return 'coach_unavailable';
+    case RPC_ERROR_CODES.coachNotFound:
+      return 'coach_not_found';
     case RPC_ERROR_CODES.sessionBusy:
       return 'session_busy';
     case RPC_ERROR_CODES.clientMsgInUse:
@@ -182,6 +192,8 @@ export function rpcErrorKind(code: number): RpcErrorKind {
       return 'memory_state';
     case RPC_ERROR_CODES.masteryState:
       return 'mastery_state';
+    case RPC_ERROR_CODES.coachState:
+      return 'coach_state';
     case RPC_ERROR_CODES.memoryPermission:
       return 'memory_permission';
     case RPC_ERROR_CODES.memoryRejected:

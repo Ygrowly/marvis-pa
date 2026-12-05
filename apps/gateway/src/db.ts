@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
  * The module docs remain the specification for each table; this file only
  * sequences their DDL so session and memory share a single writer connection.
  */
-export const GATEWAY_SCHEMA_VERSION = 5;
+export const GATEWAY_SCHEMA_VERSION = 6;
 
 const SESSION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS gateway_sessions (
@@ -405,17 +405,88 @@ const MASTERY_SCHEMA = `
      1, 1, NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
 `;
 
+const COACH_GOALS_SCHEMA = `
+  -- v6: coach-goals owns the goal / obstacle / strategy triangle. Breakpoints
+  -- stay in mastery; obstacle_id is only validated when proposing one.
+  CREATE TABLE IF NOT EXISTS goals (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL
+      CHECK (length(title) BETWEEN 1 AND 200),
+    deadline TEXT NOT NULL
+      CHECK (length(deadline) = 10),
+    target_metric TEXT NOT NULL
+      CHECK (length(target_metric) BETWEEN 1 AND 500),
+    verifiable_action TEXT NOT NULL
+      CHECK (length(verifiable_action) BETWEEN 1 AND 500),
+    identity TEXT
+      CHECK (identity IS NULL OR length(identity) <= 500),
+    anti_vision TEXT
+      CHECK (anti_vision IS NULL OR length(anti_vision) <= 500),
+    current_state_json TEXT,
+    status TEXT NOT NULL DEFAULT 'draft'
+      CHECK (status IN ('draft', 'active', 'paused', 'achieved', 'abandoned')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS goals_status_updated
+    ON goals(status, updated_at DESC);
+
+  CREATE TABLE IF NOT EXISTS obstacles (
+    id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    description TEXT NOT NULL
+      CHECK (length(description) BETWEEN 1 AND 500),
+    is_main INTEGER NOT NULL DEFAULT 0
+      CHECK (is_main IN (0, 1)),
+    week_start TEXT
+      CHECK (week_start IS NULL OR length(week_start) = 10),
+    status TEXT NOT NULL DEFAULT 'open'
+      CHECK (status IN ('open', 'working', 'resolved', 'dropped')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS obstacles_goal_status
+    ON obstacles(goal_id, status);
+  -- One global main obstacle. Selecting a new one clears the old row in the
+  -- same transaction, so this index is the last line of defence.
+  CREATE UNIQUE INDEX IF NOT EXISTS obstacles_one_main
+    ON obstacles(is_main)
+    WHERE is_main = 1;
+
+  CREATE TABLE IF NOT EXISTS strategies (
+    id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    obstacle_id TEXT NOT NULL REFERENCES obstacles(id) ON DELETE CASCADE,
+    description TEXT NOT NULL
+      CHECK (length(description) BETWEEN 1 AND 500),
+    dose TEXT
+      CHECK (dose IS NULL OR length(dose) <= 200),
+    start_date TEXT
+      CHECK (start_date IS NULL OR length(start_date) = 10),
+    review_date TEXT
+      CHECK (review_date IS NULL OR length(review_date) = 10),
+    status TEXT NOT NULL DEFAULT 'proposed'
+      CHECK (status IN ('proposed', 'active', 'paused', 'done', 'invalid')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS strategies_goal_status
+    ON strategies(goal_id, status);
+  CREATE INDEX IF NOT EXISTS strategies_obstacle_status
+    ON strategies(obstacle_id, status);
+`;
+
 interface Migration {
   readonly version: number;
   readonly sql: string;
 }
-
 const MIGRATIONS: readonly Migration[] = [
   { version: 1, sql: SESSION_SCHEMA },
   { version: 2, sql: MEMORY_SCHEMA },
   { version: 3, sql: MEMORY_GOVERNANCE_SCHEMA },
   { version: 4, sql: MEMORY_EXTRACT_SCHEMA },
   { version: 5, sql: MASTERY_SCHEMA },
+  { version: 6, sql: COACH_GOALS_SCHEMA },
 ];
 
 /**

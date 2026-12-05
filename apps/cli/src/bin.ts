@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { type ChatClient, type ChatIo, type ChatOptions, parseChatArgs, runChat } from './chat.js';
 import { type FetchLike, GatewayClient } from './client.js';
+import { coachUsage, parseCoachArgs, runCoach } from './coach.js';
 import {
   reportCliError,
   runCancel,
@@ -239,6 +240,14 @@ async function dispatch(
       }
       return runMastery(client, command, io);
     }
+    case 'coach': {
+      const command = parseCoachArgs(rest);
+      if (typeof command === 'string') {
+        io.err(command);
+        return 2;
+      }
+      return runCoach(client, command, io);
+    }
     case 'health': {
       if (rest.length > 0) {
         io.err('usage: marvis health');
@@ -411,6 +420,8 @@ function commandUsage(command: string): string {
       return memoryUsage();
     case 'mastery':
       return masteryUsage();
+    case 'coach':
+      return coachUsage();
     case 'login':
       return 'usage: marvis login';
     case 'logout':
@@ -442,6 +453,7 @@ commands:
   cancel <turn_id>           request cancellation of a running turn
   memory <command>           inspect or review memories
   mastery <command>          manage breakpoints, evidence, and due checks
+  coach <command>            manage goals, obstacles, and strategies
   health                     gateway health
   replay <session.jsonl>     summarize a dsh session log
   help                       show this help
