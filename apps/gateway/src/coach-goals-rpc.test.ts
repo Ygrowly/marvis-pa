@@ -235,4 +235,89 @@ describe('coach RPC', () => {
       ).code,
     ).toBe(RPC_ERROR_CODES.masteryUnavailable);
   });
+
+  it('rejects breakpoint proposals for terminal goals, foreign obstacles, or missing profiles', async () => {
+    const { coach, mastery } = stores();
+    const deps = { coach, mastery };
+    const goalA = resultOf<GoalPayload>(
+      await handleRpc(
+        request('coach.goal_create', {
+          title: '目标 A',
+          deadline: '2026-12-31',
+          target_metric: '指标',
+          verifiable_action: '动作',
+        }),
+        deps,
+      ),
+    );
+    const goalB = resultOf<GoalPayload>(
+      await handleRpc(
+        request('coach.goal_create', {
+          title: '目标 B',
+          deadline: '2026-12-31',
+          target_metric: '指标',
+          verifiable_action: '动作',
+        }),
+        deps,
+      ),
+    );
+    const obstacleA = resultOf<ObstaclePayload>(
+      await handleRpc(
+        request('coach.obstacle_add', { goal_id: goalA.id, description: '障碍 A' }),
+        deps,
+      ),
+    );
+    resultOf(
+      await handleRpc(
+        request('coach.goal_update', { id: goalA.id, patch: { status: 'active' } }),
+        deps,
+      ),
+    );
+    resultOf(
+      await handleRpc(
+        request('coach.goal_update', { id: goalA.id, patch: { status: 'achieved' } }),
+        deps,
+      ),
+    );
+
+    expect(
+      errorOf(
+        await handleRpc(
+          request('coach.breakpoint_propose', {
+            goal_id: goalA.id,
+            title: '终态目标的断点',
+            profile_id: 'technical',
+          }),
+          deps,
+        ),
+      ).code,
+    ).toBe(RPC_ERROR_CODES.coachState);
+
+    expect(
+      errorOf(
+        await handleRpc(
+          request('coach.breakpoint_propose', {
+            goal_id: goalB.id,
+            title: '错挂断点',
+            profile_id: 'technical',
+            obstacle_id: obstacleA.id,
+          }),
+          deps,
+        ),
+      ).code,
+    ).toBe(RPC_ERROR_CODES.coachNotFound);
+
+    expect(
+      errorOf(
+        await handleRpc(
+          request('coach.breakpoint_propose', {
+            goal_id: goalB.id,
+            title: '缺 profile 的断点',
+            profile_id: 'missing-profile',
+          }),
+          deps,
+        ),
+      ).code,
+    ).toBe(RPC_ERROR_CODES.masteryNotFound);
+  });
 });

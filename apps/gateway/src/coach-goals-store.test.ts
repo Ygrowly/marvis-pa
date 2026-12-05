@@ -62,18 +62,26 @@ describe('SqliteCoachGoalsRepository goals', () => {
     ).rejects.toBeInstanceOf(CoachValidationError);
   });
 
-  it('allows at most three active goals', async () => {
+  it('allows at most three active goals on create and update', async () => {
     const { repo } = harness();
     const first = await repo.createGoal(goalInput({ title: 'g1', status: 'active' }));
     await repo.createGoal(goalInput({ title: 'g2', status: 'active' }));
     await repo.createGoal(goalInput({ title: 'g3', status: 'active' }));
+    const draft = await repo.createGoal(goalInput({ title: 'g4' }));
 
     await expect(
-      repo.createGoal(goalInput({ title: 'g4', status: 'active' })),
+      repo.createGoal(goalInput({ title: 'g5', status: 'active' })),
     ).rejects.toBeInstanceOf(CoachStateError);
+    await expect(repo.updateGoal(draft.id, { status: 'active' })).rejects.toBeInstanceOf(
+      CoachStateError,
+    );
+    await repo.updateGoal(draft.id, { status: 'paused' });
+    await expect(repo.updateGoal(draft.id, { status: 'active' })).rejects.toBeInstanceOf(
+      CoachStateError,
+    );
 
     await repo.updateGoal(first.id, { status: 'achieved' });
-    const fourth = await repo.createGoal(goalInput({ title: 'g4', status: 'active' }));
+    const fourth = await repo.updateGoal(draft.id, { status: 'active' });
     expect(fourth.status).toBe('active');
   });
 
@@ -89,6 +97,9 @@ describe('SqliteCoachGoalsRepository goals', () => {
     const achieved = await repo.updateGoal(goal.id, { status: 'achieved' });
     expect(achieved.status).toBe('achieved');
     await expect(repo.updateGoal(goal.id, { status: 'active' })).rejects.toBeInstanceOf(
+      CoachStateError,
+    );
+    await expect(repo.updateGoal(goal.id, { title: '改终态目标' })).rejects.toBeInstanceOf(
       CoachStateError,
     );
     await expect(repo.addObstacle(goal.id, '太懒')).rejects.toBeInstanceOf(CoachStateError);

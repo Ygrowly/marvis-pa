@@ -213,6 +213,15 @@ export class SqliteCoachGoalsRepository {
 
   async updateGoal(id: string, patch: UpdateGoalPatch): Promise<GoalRecord> {
     const current = this.requireGoal(normalizeId(id, 'goal_id'));
+    const editsFields =
+      patch.title !== undefined ||
+      patch.deadline !== undefined ||
+      patch.targetMetric !== undefined ||
+      patch.verifiableAction !== undefined ||
+      patch.identity !== undefined ||
+      patch.antiVision !== undefined ||
+      patch.currentState !== undefined;
+    if (editsFields) this.assertGoalEditable(current);
     rejectUnknownKeys(patch as unknown as Record<string, unknown>, [
       'title',
       'deadline',
