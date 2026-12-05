@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
  * The module docs remain the specification for each table; this file only
  * sequences their DDL so session and memory share a single writer connection.
  */
-export const GATEWAY_SCHEMA_VERSION = 4;
+export const GATEWAY_SCHEMA_VERSION = 5;
 
 const SESSION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS gateway_sessions (
@@ -269,6 +269,142 @@ const MEMORY_EXTRACT_SCHEMA = `
     ON memory_extract_runs(status, started_at DESC);
 `;
 
+const MASTERY_SCHEMA = `
+  -- v5: mastery owns breakpoints, key points, question sheets, and evidence.
+  -- A breakpoint freezes its profile definition so later profile edits cannot
+  -- reinterpret old evidence.
+  CREATE TABLE IF NOT EXISTS mastery_profiles (
+    id TEXT PRIMARY KEY
+      CHECK (length(id) BETWEEN 1 AND 64),
+    name TEXT NOT NULL
+      CHECK (length(name) BETWEEN 1 AND 100),
+    definition_json TEXT NOT NULL,
+    version INTEGER NOT NULL
+      CHECK (version >= 1),
+    is_template INTEGER NOT NULL DEFAULT 0
+      CHECK (is_template IN (0, 1)),
+    parent_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS mastery_profiles_template
+    ON mastery_profiles(is_template, id);
+
+  CREATE TABLE IF NOT EXISTS breakpoints (
+    id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL
+      CHECK (length(goal_id) BETWEEN 1 AND 200),
+    title TEXT NOT NULL
+      CHECK (length(title) BETWEEN 1 AND 200),
+    profile_id TEXT NOT NULL REFERENCES mastery_profiles(id),
+    profile_version INTEGER NOT NULL
+      CHECK (profile_version >= 1),
+    profile_snapshot_json TEXT NOT NULL,
+    current_stage TEXT NOT NULL DEFAULT 'K0'
+      CHECK (current_stage IN ('K0', 'K1', 'K2', 'K3', 'K4')),
+    status TEXT NOT NULL DEFAULT 'learning'
+      CHECK (status IN ('learning', 'mastered', 'regressed', 'contested')),
+    next_check_at TEXT,
+    last_checked_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS breakpoints_goal
+    ON breakpoints(goal_id, status);
+  CREATE INDEX IF NOT EXISTS breakpoints_due
+    ON breakpoints(next_check_at)
+    WHERE next_check_at IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS breakpoint_key_points (
+    id TEXT PRIMARY KEY,
+    breakpoint_id TEXT NOT NULL REFERENCES breakpoints(id) ON DELETE CASCADE,
+    title TEXT NOT NULL
+      CHECK (length(title) BETWEEN 1 AND 200),
+    expected_points TEXT NOT NULL
+      CHECK (length(expected_points) BETWEEN 1 AND 1000),
+    importance TEXT NOT NULL
+      CHECK (importance IN ('core', 'normal')),
+    target_stage TEXT NOT NULL
+      CHECK (target_stage IN ('K1', 'K2')),
+    source_ref TEXT NOT NULL
+      CHECK (length(source_ref) BETWEEN 1 AND 500),
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'archived')),
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS breakpoint_key_points_breakpoint
+    ON breakpoint_key_points(breakpoint_id, status);
+
+  CREATE TABLE IF NOT EXISTS mastery_questions (
+    id TEXT PRIMARY KEY,
+    breakpoint_id TEXT NOT NULL REFERENCES breakpoints(id) ON DELETE CASCADE,
+    key_point_id TEXT NOT NULL REFERENCES breakpoint_key_points(id),
+    question TEXT NOT NULL
+      CHECK (length(question) BETWEEN 1 AND 1000),
+    mode TEXT NOT NULL
+      CHECK (mode IN ('explain', 'apply', 'counterfactual', 'find_error', 'predict')),
+    target_stage TEXT NOT NULL
+      CHECK (target_stage IN ('K1', 'K2')),
+    expected_points TEXT NOT NULL
+      CHECK (length(expected_points) BETWEEN 1 AND 1000),
+    active INTEGER NOT NULL DEFAULT 1
+      CHECK (active IN (0, 1)),
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS mastery_questions_breakpoint
+    ON mastery_questions(breakpoint_id, active);
+
+  CREATE TABLE IF NOT EXISTS mastery_evidence (
+    id TEXT PRIMARY KEY,
+    breakpoint_id TEXT NOT NULL REFERENCES breakpoints(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL
+      CHECK (stage IN ('K1', 'K2', 'K3', 'K4')),
+    evidence_type TEXT NOT NULL
+      CHECK (evidence_type IN ('closed_book', 'artifact', 'external')),
+    mode TEXT NOT NULL
+      CHECK (mode IN (
+        'explain', 'apply', 'counterfactual', 'find_error', 'predict',
+        'artifact', 'external', 'mixed'
+      )),
+    source_refs TEXT NOT NULL,
+    judge_model TEXT,
+    rubric_version TEXT,
+    profile_version INTEGER NOT NULL
+      CHECK (profile_version >= 1),
+    coverage_json TEXT,
+    score REAL
+      CHECK (score IS NULL OR (score >= 0 AND score <= 1)),
+    passed INTEGER NOT NULL
+      CHECK (passed IN (0, 1)),
+    contested INTEGER NOT NULL DEFAULT 0
+      CHECK (contested IN (0, 1)),
+    contested_at TEXT,
+    contest_reason TEXT
+      CHECK (contest_reason IS NULL OR length(contest_reason) <= 500),
+    note TEXT
+      CHECK (note IS NULL OR length(note) <= 2000),
+    checked_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS mastery_evidence_breakpoint
+    ON mastery_evidence(breakpoint_id, checked_at DESC);
+
+  INSERT OR IGNORE INTO mastery_profiles
+    (id, name, definition_json, version, is_template, parent_id, created_at, updated_at)
+  VALUES
+    ('technical', '技术',
+     '{"required":["K2","K3","K4"],"e1":{"question_modes":{"K1":["explain"],"K2":["predict","find_error","apply"]},"coverage":"all_key_points","pass_rule":"core_all_pass && score >= 0.8","rubric":{"准确性":0.4,"完整性":0.3,"迁移/应用":0.3}},"e2":{"artifact_types":["code","test_output","design_doc"],"verify":"tests_or_review"},"e3":{"evidence_types":["interview_feedback","deployed_link","teaching_note"],"verify":"record_and_reflect"},"recheck":{"intervals_days":[7,14,30],"on_fail":"drop_one_stage","fail_interval_days":3}}',
+     1, 1, NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    ('reading', '阅读',
+     '{"required":["K2","K3"],"e1":{"question_modes":{"K1":["explain"],"K2":["predict","find_error","apply"]},"coverage":"all_key_points","pass_rule":"core_all_pass && score >= 0.8","rubric":{"准确性":0.4,"完整性":0.3,"迁移/应用":0.3}},"e2":{"artifact_types":["reading_note","summary","teaching_note"],"verify":"review_or_teach_back"},"e3":{"evidence_types":["interview_feedback","deployed_link","teaching_note"],"verify":"record_and_reflect"},"recheck":{"intervals_days":[7,14,30],"on_fail":"drop_one_stage","fail_interval_days":3}}',
+     1, 1, NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    ('interview', '面试',
+     '{"required":["K3","K4"],"e1":{"question_modes":{"K1":["explain"],"K2":["predict","find_error","apply"]},"coverage":"all_key_points","pass_rule":"core_all_pass && score >= 0.8","rubric":{"准确性":0.4,"完整性":0.3,"迁移/应用":0.3}},"e2":{"artifact_types":["mock_interview","recorded_answer"],"verify":"mock_score_or_review"},"e3":{"evidence_types":["interview_feedback","offer_note","recruiter_note"],"verify":"record_and_reflect"},"recheck":{"intervals_days":[7,14,30],"on_fail":"drop_one_stage","fail_interval_days":3}}',
+     1, 1, NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    ('generic', '通用',
+     '{"required":["K2","K3"],"e1":{"question_modes":{"K1":["explain"],"K2":["predict","find_error","apply"]},"coverage":"all_key_points","pass_rule":"core_all_pass && score >= 0.8","rubric":{"准确性":0.4,"完整性":0.3,"迁移/应用":0.3}},"e2":{"artifact_types":["artifact","test_output","writeup"],"verify":"tests_or_review"},"e3":{"evidence_types":["interview_feedback","deployed_link","teaching_note"],"verify":"record_and_reflect"},"recheck":{"intervals_days":[7,14,30],"on_fail":"drop_one_stage","fail_interval_days":3}}',
+     1, 1, NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+`;
+
 interface Migration {
   readonly version: number;
   readonly sql: string;
@@ -279,6 +415,7 @@ const MIGRATIONS: readonly Migration[] = [
   { version: 2, sql: MEMORY_SCHEMA },
   { version: 3, sql: MEMORY_GOVERNANCE_SCHEMA },
   { version: 4, sql: MEMORY_EXTRACT_SCHEMA },
+  { version: 5, sql: MASTERY_SCHEMA },
 ];
 
 /**

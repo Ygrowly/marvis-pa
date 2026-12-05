@@ -6,6 +6,7 @@ import { BackupRunner } from './backup.js';
 import { openGatewayDatabase } from './db.js';
 import { createHarness, resolveDshHome } from './harness.js';
 import { createLogger, messageLogger } from './logger.js';
+import { SqliteMasteryRepository } from './mastery-store.js';
 import { extractModelFromEnv } from './memory-extract-model.js';
 import { SqliteExtractRunRepository } from './memory-extract-runs.js';
 import { MemoryExtractService } from './memory-extract-service.js';
@@ -49,6 +50,7 @@ if (auth.mode === 'local' && !isLoopbackHost(hostname)) {
 const db = openGatewayDatabase(resolveDbPath());
 const sessions = new SqliteSessionRepository(db);
 const memory = new SqliteMemoryRepository(db);
+const mastery = new SqliteMasteryRepository(db);
 const extractModel = extractModelFromEnv(process.env);
 const extract =
   extractModel === null
@@ -81,6 +83,7 @@ const app = createApp({
   harness,
   sessions,
   memory,
+  mastery,
   inject,
   ...(extract === undefined ? {} : { extract }),
   auth,

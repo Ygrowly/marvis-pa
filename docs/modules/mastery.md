@@ -1,7 +1,7 @@
 # mastery（掌握度）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；方法论见 [`../METHODS.md`](../METHODS.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.3（2026-11-23，已对齐）。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.4（2026-12-05，切片 1–3 已实现：schema v5 / profile / 断点 / 关键点 / 题卷 / 证据 / K 状态机 / RPC / CLI；闭卷题卷生成 + 独立 judge 待做；关键路径待主人过手）。v0.3（2026-11-23，已对齐）。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -98,7 +98,7 @@ v1 内置 4 个模板；用户 clone 后改 JSON/CLI；agent 可以提议，但�
 纪律：
 - rubric 维度 v1 固定三维（准确性 / 完整性 / 迁移应用）；权重可按 profile 调整，默认 0.4/0.3/0.3。
 - `required` 是 K 阶段的集合；`mastered` 只要求全部覆盖。
-- 自定义 profile 不允许把 required 降成空集；至少一个 K1 或 K2。否则 schema 校验拒绝。
+- 自定义 profile 不允许把 required 降成空集；空集无法产生任何掌握度。v1 不强制 required 必须含 K1/K2：interview 模板本身就是 `["K3","K4"]`（mock / 真实面试），K3/K4 仍必须由 artifact / external 证据支撑，自报无法通过。
 - v1 不做「同一阶段多种证据类型」的 override；真需要时 v1.x 再加 `via` 字段。
 
 ## 5. 状态与迁移
@@ -158,6 +158,7 @@ breakpoints (
   title TEXT NOT NULL,
   profile_id TEXT NOT NULL,
   profile_version INTEGER NOT NULL,
+  profile_snapshot_json TEXT NOT NULL,  -- 创建时冻结的 profile 定义；profile 编辑只影响新断点
   current_stage TEXT NOT NULL DEFAULT 'K0',  -- K0–K4
   status TEXT NOT NULL DEFAULT 'learning',   -- learning/mastered/regressed/contested
   next_check_at TEXT,
@@ -195,7 +196,7 @@ mastery_evidence (
   breakpoint_id TEXT NOT NULL,
   stage TEXT NOT NULL,             -- K1/K2/K3/K4；本次证据证明的最高阶段
   evidence_type TEXT NOT NULL,     -- closed_book/artifact/external
-  mode TEXT NOT NULL,              -- explain/artifact/external/...
+  mode TEXT NOT NULL,              -- explain/apply/counterfactual/find_error/predict/artifact/external/mixed
   source_refs TEXT NOT NULL,       -- JSON array；闭卷指向题卷/答案，作品/外部指向 artifact
   judge_model TEXT,
   rubric_version TEXT,
@@ -204,14 +205,17 @@ mastery_evidence (
   score REAL,
   passed INTEGER NOT NULL,
   contested INTEGER NOT NULL DEFAULT 0,
+  contested_at TEXT,               -- contest 发生时间
+  contest_reason TEXT,             -- contest 理由；仅随 contested 0→1 写入一次
   note TEXT,
   checked_at TEXT NOT NULL
 )
 ```
 
 约束：
-- `mastery_evidence` 只追加，不更新旧记录；纠正通过新 evidence + `contest` 表达。
-- `current_stage` 是唯一状态；证据类型不是状态。
+- `mastery_evidence` 只追加；唯一允许的更新是 `contested` 0→1（同时写 `contested_at` / `contest_reason`），纠正通过新 evidence + `contest` 表达。
+- 断点创建时把 profile 定义快照到 `profile_snapshot_json`；`profile_update` 只影响之后创建的断点，旧断点继续用快照解释（retarget 延后 v1.x）。
+- `current_stage` 是唯一状态；证据类型不是状态。`mastered` = required 的最高阶段 ≤ `current_stage`。
 - `source_refs` 用 JSON 数组，因为一次检查有多道题/多个 artifact。
 - 存储引擎未定（见 M0 spike）；SQLite/Turso 都用 TEXT 存 JSON，查询先用应用层过滤。
 
@@ -254,8 +258,27 @@ mastery_evidence (
 结果：mastered（K2/K3/K4 覆盖），next_check = +7d
 ```
 
-## 12. 变更记录
+## 12. 实现状态（2026-12-05）
+
+| 切片 | 内容 | 状态 |
+|---|---|---|
+| 1 | schema v5（5 张表 + 4 个模板）+ profile clone / update + 校验 | 已实现（AI 初稿，待主人过手） |
+| 2 | 断点 / 关键点 / 题卷 / 证据 + K 状态机 + 复检 + contest + due / summary | 已实现（AI 初稿，待主人过手） |
+| 3 | `mastery.*` RPC + `marvis mastery` CLI | 已实现 |
+| 4 | 闭卷题卷生成 + 独立 judge + `check()` | 待做 |
+
+实现口径补充：
+
+- `required` 只要求非空；`interview` 模板 required 为 K3/K4。`mastered` 判据 = required 的最高阶段 ≤ `current_stage`。
+- 复检按当前可闭卷阶段（≤K2）出题；失败 `regressed` + 降一级 + `fail_interval_days`（默认 3 天），连续失败继续降级并保持 3 天窗口；通过后从 7 天重新走。复检间隔由上一次排期推断，学习期检查不消耗 7→14→30 的节奏。通过检查会从全部非 contested 证据重算 `current_stage`，因此未被推翻的 K3/K4 可以恢复。
+- 闭卷证据 `stage` 必须等于 coverage 的最高阶段；每个 `target_stage=K2` 的关键点必须有该关键点的 K2 coverage，不能只靠其它关键点的 K2 题凑数。
+- `contest` 是唯一允许的 evidence 更新（`contested` 0→1 + 时间 + 理由）；`current_stage` 按剩余非 contested 证据重算。
+- artifact / external 证据不要求先确认关键点；闭卷检查必须有 3–7 个 active 关键点和 5–10 道 active 题。
+- profile 编辑只影响新断点；旧断点按 `profile_snapshot_json` 解释（retarget 延后 v1.x）。
+
+## 13. 变更记录
 
 - 2026-11-23 v0.1：mastery 节对齐。决定：E0–E3 证据强度；4 模板 + clone；关键点 3–7 / 题卷 5–10 / 全覆盖；rubric 固定三维；简单复检（7/14/30，失败降级 + 3 天）；5 张表 + 接口。
 - 2026-11-23 v0.2：掌握度拆成「E 证据强度 × K 能力阶段（K0–K4）」。原因：E0–E3 只描述证据有多硬，没描述能力到哪一级；「知道怎么做」是独立一级（K2），「连是什么都不知道」是 K0。
 - 2026-11-23 v0.3：简化为单一状态维度 K0–K4；证据类型（`closed_book`/`artifact`/`external`）降为 evidence 行的属性，不作为第二状态维度；去掉 E0 自报；K4 保留但按 profile 可选。原因：真实使用里证据类型几乎由阶段决定，E×K 矩阵是过度设计。
+- 2026-12-05 v0.4：实现对齐。`breakpoints` 增加 `profile_snapshot_json`（profile 编辑只影响新断点，旧断点按快照解释）；`mastery_evidence` 增加 `contested_at` / `contest_reason`，明确 `contest` 是唯一允许的更新；`mode` 增加 `mixed`（闭卷一份证据覆盖多题型）。原因：`profile_version` 若无定义快照无法真正解释旧证据；`contest(reason)` 的理由需要落库。
