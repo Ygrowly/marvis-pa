@@ -37,6 +37,20 @@ export type MasteryCommand =
       readonly file: string;
       readonly json?: boolean;
     }
+  | {
+      readonly action: 'propose';
+      readonly breakpointId: string;
+      readonly file: string;
+      readonly sourceRef: string;
+      readonly json?: boolean;
+    }
+  | { readonly action: 'gen-questions'; readonly breakpointId: string; readonly json?: boolean }
+  | {
+      readonly action: 'check';
+      readonly breakpointId: string;
+      readonly file: string;
+      readonly json?: boolean;
+    }
   | { readonly action: 'due'; readonly withinDays: number; readonly json?: boolean }
   | { readonly action: 'summary'; readonly goalId: string; readonly json?: boolean }
   | {
@@ -63,6 +77,12 @@ export function parseMasteryArgs(args: readonly string[]): MasteryCommand | stri
       return parseFileCommand('questions', rest);
     case 'attach':
       return parseFileCommand('attach', rest);
+    case 'propose':
+      return parsePropose(rest);
+    case 'gen-questions':
+      return parseGenQuestions(rest);
+    case 'check':
+      return parseFileCommand('check', rest);
     case 'due':
       return parseDue(rest);
     case 'summary':
@@ -132,20 +152,89 @@ export async function runMastery(
     case 'attach': {
       const payload = await readPayload(command.file, io);
       if (payload === null) return 1;
-      const method =
-        command.action === 'keypoints'
-          ? 'mastery.confirm_key_points'
-          : command.action === 'questions'
-            ? 'mastery.save_questions'
-            : 'mastery.attach_evidence';
-      const params =
-        command.action === 'keypoints'
-          ? { breakpoint_id: command.breakpointId, key_points: payload }
-          : command.action === 'questions'
-            ? { breakpoint_id: command.breakpointId, questions: payload }
-            : { ...requireObject(payload), breakpoint_id: command.breakpointId };
-      const result = await client.rpc<unknown>(method, params);
+      const result =
+        command.action === 'attach'
+          ? await client.rpc<unknown>('mastery.attach_evidence', {
+              ...requireObject(payload),
+              breakpoint_id: command.breakpointId,
+            })
+          : command.action === 'keypoints'
+            ? await client.rpc<unknown>('mastery.confirm_key_points', {
+                breakpoint_id: command.breakpointId,
+                key_points: unwrapList(payload, 'key_points'),
+              })
+            : await client.rpc<unknown>('mastery.save_questions', {
+                breakpoint_id: command.breakpointId,
+                questions: unwrapList(payload, 'questions'),
+              });
       io.out(command.json ? JSON.stringify(result, null, 2) : `${command.action} ok`);
+      return 0;
+    }
+    case 'propose': {
+      let source: string;
+      try {
+        source = await readFile(command.file, 'utf8');
+      } catch (error) {
+        io.err(
+          `failed to read ${command.file}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return 1;
+      }
+      const result = await client.rpc<{ key_points: KeyPointPayload[] }>(
+        'mastery.propose_key_points',
+        {
+          breakpoint_id: command.breakpointId,
+          source,
+          source_ref: command.sourceRef,
+        },
+      );
+      if (command.json) {
+        io.out(JSON.stringify(result, null, 2));
+      } else {
+        for (const keyPoint of result.key_points) {
+          io.out(
+            `${keyPoint.target_stage}\t${keyPoint.importance}\t${keyPoint.title}\t${keyPoint.expected_points}`,
+          );
+        }
+      }
+      return 0;
+    }
+    case 'gen-questions': {
+      const result = await client.rpc<{ questions: QuestionPayload[] }>(
+        'mastery.generate_questions',
+        { breakpoint_id: command.breakpointId },
+      );
+      if (command.json) {
+        io.out(JSON.stringify(result, null, 2));
+      } else {
+        for (const question of result.questions) {
+          io.out(
+            `${question.target_stage}\t${question.mode}\t${question.key_point_id}\t${question.question}`,
+          );
+        }
+      }
+      return 0;
+    }
+    case 'check': {
+      const payload = await readPayload(command.file, io);
+      if (payload === null) return 1;
+      const result = await client.rpc<{
+        breakpoint?: BreakpointPayload;
+        judge?: { model?: string; score?: number; passed?: boolean; stage?: string };
+      }>('mastery.check', { ...requireObject(payload), breakpoint_id: command.breakpointId });
+      if (command.json) {
+        io.out(JSON.stringify(result, null, 2));
+      } else {
+        const judge = result.judge ?? {};
+        io.out(
+          `check\tstage=${judge.stage ?? '-'}\tpassed=${String(judge.passed ?? false)}\tscore=${String(judge.score ?? '-')}\tjudge=${judge.model ?? '-'}`,
+        );
+        if (result.breakpoint !== undefined) {
+          io.out(
+            `breakpoint\t${result.breakpoint.id}\t${result.breakpoint.current_stage}\t${result.breakpoint.status}`,
+          );
+        }
+      }
       return 0;
     }
     case 'due': {
@@ -195,6 +284,20 @@ interface BreakpointPayload {
   readonly current_stage: string;
   readonly status: string;
   readonly next_check_at: string | null;
+}
+
+interface KeyPointPayload {
+  readonly title: string;
+  readonly expected_points: string;
+  readonly importance: string;
+  readonly target_stage: string;
+}
+
+interface QuestionPayload {
+  readonly key_point_id: string;
+  readonly question: string;
+  readonly mode: string;
+  readonly target_stage: string;
 }
 
 function printBreakpointDetail(value: unknown, io: CommandIo): void {
@@ -251,6 +354,13 @@ async function readPayload(file: string, io: CommandIo): Promise<unknown | null>
 
 function requireObject(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : {};
+}
+
+/** Accept both a bare array and the `--json` wrapper from propose / gen-questions. */
+function unwrapList(value: unknown, key: 'key_points' | 'questions'): unknown {
+  if (Array.isArray(value)) return value;
+  if (isRecord(value) && Array.isArray(value[key])) return value[key];
+  return value;
 }
 
 function parseProfiles(args: readonly string[]): MasteryCommand | string {
@@ -339,7 +449,7 @@ function parseShow(args: readonly string[]): MasteryCommand | string {
 }
 
 function parseFileCommand(
-  action: 'keypoints' | 'questions' | 'attach',
+  action: 'keypoints' | 'questions' | 'attach' | 'check',
   args: readonly string[],
 ): MasteryCommand | string {
   const positional: string[] = [];
@@ -373,6 +483,70 @@ function parseFileCommand(
     file,
     ...(json ? { json: true } : {}),
   };
+}
+
+function parsePropose(args: readonly string[]): MasteryCommand | string {
+  const positional: string[] = [];
+  let file: string | undefined;
+  let sourceRef: string | undefined;
+  let json = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg === '--file') {
+      file = args[index + 1];
+      if (file === undefined || file.length === 0) return 'missing value for --file';
+      index += 1;
+      continue;
+    }
+    if (arg === '--source-ref') {
+      sourceRef = args[index + 1];
+      if (sourceRef === undefined || sourceRef.length === 0)
+        return 'missing value for --source-ref';
+      index += 1;
+      continue;
+    }
+    if (arg?.startsWith('--') === true) return `unknown option: ${arg}`;
+    if (arg !== undefined) positional.push(arg);
+  }
+  if (positional.length !== 1 || file === undefined || sourceRef === undefined) {
+    return 'usage: marvis mastery propose <breakpoint_id> --file <path> --source-ref <ref> [--json]';
+  }
+  const breakpointId = positional[0];
+  if (breakpointId === undefined) {
+    return 'usage: marvis mastery propose <breakpoint_id> --file <path> --source-ref <ref> [--json]';
+  }
+  return {
+    action: 'propose',
+    breakpointId,
+    file,
+    sourceRef,
+    ...(json ? { json: true } : {}),
+  };
+}
+
+function parseGenQuestions(args: readonly string[]): MasteryCommand | string {
+  const positional: string[] = [];
+  let json = false;
+  for (const arg of args) {
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg.startsWith('--')) return `unknown option: ${arg}`;
+    positional.push(arg);
+  }
+  if (positional.length !== 1) {
+    return 'usage: marvis mastery gen-questions <breakpoint_id> [--json]';
+  }
+  const breakpointId = positional[0];
+  if (breakpointId === undefined) {
+    return 'usage: marvis mastery gen-questions <breakpoint_id> [--json]';
+  }
+  return { action: 'gen-questions', breakpointId, ...(json ? { json: true } : {}) };
 }
 
 function parseDue(args: readonly string[]): MasteryCommand | string {
@@ -451,6 +625,10 @@ commands:
   keypoints <breakpoint_id> --file <path>  confirm key points from a JSON array
   questions <breakpoint_id> --file <path>  save a question sheet from a JSON array
   attach <breakpoint_id> --file <path>     attach evidence from a JSON object
+  propose <breakpoint_id> --file <path> --source-ref <ref>
+                                            propose key points from a source text
+  gen-questions <breakpoint_id> [--json]   generate a closed-book question sheet
+  check <breakpoint_id> --file <path>      judge answers and write closed-book evidence
   due [--days <n>] [--json]            list breakpoints due within n days (default 7)
   summary <goal_id> [--json]           aggregate a goal's breakpoints
   contest <evidence_id> --reason <text>    contest an evidence row
@@ -461,6 +639,10 @@ options:
 
 file formats:
   keypoints: [{"title","expected_points","importance","target_stage","source_ref"}]
+             or {"key_points":[...]} (propose --json output)
   questions: [{"key_point_id","question","mode","target_stage","expected_points"}]
-  attach:    {"evidence_type":"artifact|external|closed_book", ...}`;
+             or {"questions":[...]} (gen-questions --json output)
+  attach:    {"evidence_type":"artifact|external|closed_book", ...}
+  propose:   plain text source material
+  check:     {"closed_book":true,"answers":[{"question_id","answer"}],"source_refs":["..."]}`;
 }

@@ -1,5 +1,13 @@
 import { isRecord, RPC_ERROR_CODES } from '@marvis/shared';
 import {
+  type CheckAnswer,
+  type CheckInput,
+  type JudgeResult,
+  type MasteryCheckRunner,
+  MasteryOutputError,
+} from './mastery-check.js';
+import { MasteryModelError, MasteryModelUnavailableError } from './mastery-model.js';
+import {
   isEvidenceStage,
   isMasteryStatus,
   isQuestionMode,
@@ -47,6 +55,16 @@ const SUMMARY_KEYS = ['goal_id'] as const;
 const BREAKPOINT_KEYS = ['id'] as const;
 const LIST_KEYS = ['breakpoint_id', 'include_archived'] as const;
 const QUESTION_LIST_KEYS = ['breakpoint_id', 'include_inactive'] as const;
+const PROPOSE_KEY_POINTS_KEYS = ['breakpoint_id', 'source', 'source_ref'] as const;
+const GENERATE_QUESTIONS_KEYS = ['breakpoint_id'] as const;
+const CHECK_KEYS = [
+  'breakpoint_id',
+  'answers',
+  'closed_book',
+  'source_refs',
+  'session_id',
+] as const;
+const ANSWER_KEYS = ['question_id', 'answer'] as const;
 
 /**
  * JSON-RPC `mastery.*` methods. Mutations are user actions in v1: the gateway
@@ -58,6 +76,7 @@ export async function handleMasteryRpc(
   id: JsonRpcId,
   params: unknown,
   mastery: SqliteMasteryRepository | undefined,
+  check?: MasteryCheckRunner,
 ): Promise<JsonRpcResponse> {
   if (mastery === undefined) {
     return failure(id, RPC_ERROR_CODES.masteryUnavailable, 'Mastery unavailable');
@@ -93,6 +112,12 @@ export async function handleMasteryRpc(
       return due(id, params, mastery);
     case 'mastery.summary':
       return summary(id, params, mastery);
+    case 'mastery.propose_key_points':
+      return proposeKeyPoints(id, params, check);
+    case 'mastery.generate_questions':
+      return generateQuestions(id, params, check);
+    case 'mastery.check':
+      return checkAnswers(id, params, check);
     default:
       return failure(id, RPC_ERROR_CODES.methodNotFound, 'Method not found');
   }
@@ -408,6 +433,86 @@ async function summary(
   return run(id, () => mastery.summary(goalId).then(toApiSummary));
 }
 
+async function proposeKeyPoints(
+  id: JsonRpcId,
+  params: unknown,
+  check: MasteryCheckRunner | undefined,
+): Promise<JsonRpcResponse> {
+  if (check === undefined) {
+    return failure(id, RPC_ERROR_CODES.masteryUnavailable, 'Mastery model unavailable');
+  }
+  if (!hasOnlyKeys(params, PROPOSE_KEY_POINTS_KEYS)) return invalidParams(id);
+  const breakpointId = readString(params?.breakpoint_id);
+  const source = readString(params?.source);
+  const sourceRef = readString(params?.source_ref);
+  if (breakpointId === null || source === null || sourceRef === null) return invalidParams(id);
+  return run(id, async () => {
+    const keyPoints = await check.proposeKeyPoints(breakpointId, { source, sourceRef });
+    return { key_points: keyPoints.map(toApiKeyPointProposal) };
+  });
+}
+
+async function generateQuestions(
+  id: JsonRpcId,
+  params: unknown,
+  check: MasteryCheckRunner | undefined,
+): Promise<JsonRpcResponse> {
+  if (check === undefined) {
+    return failure(id, RPC_ERROR_CODES.masteryUnavailable, 'Mastery model unavailable');
+  }
+  if (!hasOnlyKeys(params, GENERATE_QUESTIONS_KEYS)) return invalidParams(id);
+  const breakpointId = readString(params?.breakpoint_id);
+  if (breakpointId === null) return invalidParams(id);
+  return run(id, async () => {
+    const questions = await check.generateQuestions(breakpointId);
+    return { questions: questions.map(toApiQuestionProposal) };
+  });
+}
+
+async function checkAnswers(
+  id: JsonRpcId,
+  params: unknown,
+  check: MasteryCheckRunner | undefined,
+): Promise<JsonRpcResponse> {
+  if (check === undefined) {
+    return failure(id, RPC_ERROR_CODES.masteryUnavailable, 'Mastery model unavailable');
+  }
+  if (!hasOnlyKeys(params, CHECK_KEYS)) return invalidParams(id);
+  const breakpointId = readString(params?.breakpoint_id);
+  const closedBook = readOptionalBoolean(params?.closed_book);
+  const answers = readAnswers(params?.answers);
+  if (
+    breakpointId === null ||
+    closedBook === undefined ||
+    closedBook === null ||
+    answers === null
+  ) {
+    return invalidParams(id);
+  }
+  let sourceRefs: string[] | undefined;
+  if (params?.source_refs !== undefined) {
+    const parsed = readStringArray(params.source_refs);
+    if (parsed === null) return invalidParams(id);
+    sourceRefs = parsed;
+  }
+  const sessionId = readOptionalString(params?.session_id);
+  if (sessionId === undefined) return invalidParams(id);
+  const input: CheckInput = {
+    answers,
+    closedBook,
+    ...(sourceRefs === undefined ? {} : { sourceRefs }),
+    ...(sessionId === null ? {} : { sessionId }),
+  };
+  return run(id, async () => {
+    const result = await check.check(breakpointId, input);
+    return {
+      evidence: toApiEvidence(result.evidence),
+      breakpoint: toApiBreakpoint(result.breakpoint),
+      judge: toApiJudge(result.judge),
+    };
+  });
+}
+
 function toApiProfile(profile: MasteryProfileRecord) {
   return {
     id: profile.id,
@@ -484,6 +589,45 @@ function toApiEvidence(evidence: MasteryEvidenceRecord) {
     contest_reason: evidence.contestReason,
     note: evidence.note,
     checked_at: evidence.checkedAt,
+  };
+}
+
+function toApiKeyPointProposal(keyPoint: KeyPointInput) {
+  return {
+    title: keyPoint.title,
+    expected_points: keyPoint.expectedPoints,
+    importance: keyPoint.importance,
+    target_stage: keyPoint.targetStage,
+    source_ref: keyPoint.sourceRef,
+  };
+}
+
+function toApiQuestionProposal(question: QuestionInput) {
+  return {
+    key_point_id: question.keyPointId,
+    question: question.question,
+    mode: question.mode,
+    target_stage: question.targetStage,
+    expected_points: question.expectedPoints,
+  };
+}
+
+function toApiJudge(judge: JudgeResult) {
+  return {
+    model: judge.model,
+    stage: judge.stage,
+    score: judge.score,
+    passed: judge.passed,
+    rubric: judge.rubric,
+    coverage: judge.coverage.map((entry) => ({
+      key_point_id: entry.keyPointId,
+      question_id: entry.questionId,
+      stage: entry.stage,
+      score: entry.score,
+      passed: entry.passed,
+      ...(entry.rationale === undefined ? {} : { rationale: entry.rationale }),
+    })),
+    verdict: judge.verdict,
   };
 }
 
@@ -591,6 +735,20 @@ function readCoverage(value: unknown): CoverageEntry[] | null | undefined {
   return entries;
 }
 
+function readAnswers(value: unknown): CheckAnswer[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const answers: CheckAnswer[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || !hasOnlyKeys(item, ANSWER_KEYS)) return null;
+    const questionId = readString(item.question_id);
+    if (questionId === null || typeof item.answer !== 'string' || item.answer.trim().length === 0) {
+      return null;
+    }
+    answers.push({ questionId, answer: item.answer });
+  }
+  return answers;
+}
+
 function readString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
@@ -645,6 +803,15 @@ function masteryFailure(id: JsonRpcId, error: unknown): JsonRpcFailure {
   }
   if (error instanceof MasteryStateError) {
     return failure(id, RPC_ERROR_CODES.masteryState, error.message);
+  }
+  if (error instanceof MasteryOutputError) {
+    return failure(id, RPC_ERROR_CODES.masteryUnavailable, 'Mastery model output invalid');
+  }
+  if (error instanceof MasteryModelUnavailableError) {
+    return failure(id, RPC_ERROR_CODES.masteryUnavailable, 'Mastery model unavailable');
+  }
+  if (error instanceof MasteryModelError) {
+    return failure(id, RPC_ERROR_CODES.masteryUnavailable, 'Mastery model request failed');
   }
   console.warn(`mastery RPC failed: ${error instanceof Error ? error.message : String(error)}`);
   return failure(id, RPC_ERROR_CODES.masteryUnavailable, 'Mastery unavailable');

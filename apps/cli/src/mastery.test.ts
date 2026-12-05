@@ -58,6 +58,14 @@ function tempFile(content: unknown): string {
   return file;
 }
 
+function tempTextFile(content: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'marvis-mastery-'));
+  tempDirs.push(dir);
+  const file = path.join(dir, 'source.txt');
+  fs.writeFileSync(file, content);
+  return file;
+}
+
 describe('parseMasteryArgs', () => {
   it('parses profiles, clone, and create', () => {
     expect(parse(['profiles'])).toEqual({ action: 'profiles' });
@@ -89,10 +97,31 @@ describe('parseMasteryArgs', () => {
     });
   });
 
+  it('parses propose, gen-questions, and check', () => {
+    expect(parse(['propose', 'bp-1', '--file', 'source.txt', '--source-ref', 'note#1'])).toEqual({
+      action: 'propose',
+      breakpointId: 'bp-1',
+      file: 'source.txt',
+      sourceRef: 'note#1',
+    });
+    expect(parse(['gen-questions', 'bp-1', '--json'])).toEqual({
+      action: 'gen-questions',
+      breakpointId: 'bp-1',
+      json: true,
+    });
+    expect(parse(['check', 'bp-1', '--file', 'answers.json'])).toEqual({
+      action: 'check',
+      breakpointId: 'bp-1',
+      file: 'answers.json',
+    });
+  });
+
   it('rejects malformed commands', () => {
     expect(parseMasteryArgs(['create', 'goal-1'])).toContain('usage: marvis mastery create');
     expect(parseMasteryArgs(['due', '--days', 'x'])).toBe('invalid value for --days');
     expect(parseMasteryArgs(['keypoints', 'bp-1'])).toContain('--file');
+    expect(parseMasteryArgs(['propose', 'bp-1', '--file', 'x'])).toContain('--source-ref');
+    expect(parseMasteryArgs(['gen-questions'])).toContain('usage: marvis mastery gen-questions');
   });
 });
 
@@ -155,6 +184,62 @@ describe('runMastery', () => {
     });
   });
 
+  it('accepts the propose / gen-questions --json wrappers as files', async () => {
+    const keyPointFile = tempFile({
+      key_points: [
+        {
+          title: '召回',
+          expected_points: 'top-k',
+          importance: 'core',
+          target_stage: 'K2',
+          source_ref: 'note#1',
+        },
+      ],
+    });
+    const { client, calls } = clientFor(() => []);
+    const sink = io();
+    const code = await runMastery(
+      client,
+      { action: 'keypoints', breakpointId: 'bp-1', file: keyPointFile },
+      sink.io,
+    );
+    expect(code).toBe(0);
+    expect(calls[0]).toMatchObject({
+      method: 'mastery.confirm_key_points',
+      params: {
+        breakpoint_id: 'bp-1',
+        key_points: [expect.objectContaining({ title: '召回' })],
+      },
+    });
+
+    const questionFile = tempFile({
+      questions: [
+        {
+          key_point_id: 'kp-1',
+          question: 'RAG 是什么',
+          mode: 'explain',
+          target_stage: 'K1',
+          expected_points: '定义',
+        },
+      ],
+    });
+    const second = clientFor(() => []);
+    const secondSink = io();
+    const questionCode = await runMastery(
+      second.client,
+      { action: 'questions', breakpointId: 'bp-1', file: questionFile },
+      secondSink.io,
+    );
+    expect(questionCode).toBe(0);
+    expect(second.calls[0]).toMatchObject({
+      method: 'mastery.save_questions',
+      params: {
+        breakpoint_id: 'bp-1',
+        questions: [expect.objectContaining({ key_point_id: 'kp-1' })],
+      },
+    });
+  });
+
   it('keeps the positional breakpoint id over a file-supplied one', async () => {
     const file = tempFile({
       breakpoint_id: 'bp-other',
@@ -204,5 +289,82 @@ describe('runMastery', () => {
       params: { evidence_id: 'mev-1', reason: '自述不实' },
     });
     expect(sink.out[0]).toContain('contested');
+  });
+
+  it('sends source text to propose_key_points', async () => {
+    const file = tempTextFile('RAG = 检索 + 生成。');
+    const { client, calls } = clientFor(() => ({
+      key_points: [
+        {
+          title: '定义',
+          expected_points: '是什么',
+          importance: 'normal',
+          target_stage: 'K1',
+        },
+      ],
+    }));
+    const sink = io();
+    const code = await runMastery(
+      client,
+      { action: 'propose', breakpointId: 'bp-1', file, sourceRef: 'note#1' },
+      sink.io,
+    );
+    expect(code).toBe(0);
+    expect(calls[0]).toMatchObject({
+      method: 'mastery.propose_key_points',
+      params: { breakpoint_id: 'bp-1', source: 'RAG = 检索 + 生成。', source_ref: 'note#1' },
+    });
+    expect(sink.out[0]).toContain('K1');
+  });
+
+  it('generates questions', async () => {
+    const { client, calls } = clientFor(() => ({
+      questions: [
+        {
+          key_point_id: 'kp-1',
+          question: 'RAG 是什么',
+          mode: 'explain',
+          target_stage: 'K1',
+          expected_points: '定义',
+        },
+      ],
+    }));
+    const sink = io();
+    const code = await runMastery(
+      client,
+      { action: 'gen-questions', breakpointId: 'bp-1' },
+      sink.io,
+    );
+    expect(code).toBe(0);
+    expect(calls[0]).toEqual({
+      method: 'mastery.generate_questions',
+      params: { breakpoint_id: 'bp-1' },
+    });
+    expect(sink.out[0]).toContain('RAG 是什么');
+  });
+
+  it('checks answers and keeps the positional breakpoint id', async () => {
+    const file = tempFile({
+      breakpoint_id: 'bp-other',
+      closed_book: true,
+      answers: [{ question_id: 'mq-1', answer: '闭卷回答' }],
+      source_refs: ['session:1'],
+    });
+    const { client, calls } = clientFor(() => ({
+      breakpoint: { id: 'bp-1', current_stage: 'K2', status: 'learning', next_check_at: null },
+      judge: { model: 'judge-1', stage: 'K2', score: 0.9, passed: true },
+    }));
+    const sink = io();
+    const code = await runMastery(client, { action: 'check', breakpointId: 'bp-1', file }, sink.io);
+    expect(code).toBe(0);
+    expect(calls[0]).toMatchObject({
+      method: 'mastery.check',
+      params: {
+        breakpoint_id: 'bp-1',
+        closed_book: true,
+        answers: [{ question_id: 'mq-1', answer: '闭卷回答' }],
+      },
+    });
+    expect(sink.out[0]).toContain('passed=true');
   });
 });

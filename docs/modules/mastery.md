@@ -1,7 +1,7 @@
 # mastery（掌握度）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；方法论见 [`../METHODS.md`](../METHODS.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.4（2026-12-05，切片 1–3 已实现：schema v5 / profile / 断点 / 关键点 / 题卷 / 证据 / K 状态机 / RPC / CLI；闭卷题卷生成 + 独立 judge 待做；关键路径待主人过手）。v0.3（2026-11-23，已对齐）。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.7（2026-12-05，切片 1–4 已实现 + review 修复：schema v5 / profile / 断点 / 关键点 / 题卷 / 证据 / K 状态机 / RPC / CLI；关键点建议、题卷生成、独立 judge 与 `check()` 已接线；真实 gateway + CLI 链路已用本地 fake provider 打通；真实模型 E2E 受 provider 月度配额阻塞；关键路径待主人过手）。v0.6（2026-12-05，切片 4 review 修复）。v0.5（2026-12-05，切片 4 实现）。v0.4（2026-12-05，切片 1–3 实现）。v0.3（2026-11-23，已对齐）。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -21,8 +21,9 @@
 **对外接口**（MCP tool / CLI 同名）：
 - `profile_list()` / `profile_clone(template_id, new_id)` / `profile_update(id, patch)`
 - `create_breakpoint(goal_id, title, profile_id)`
-- `propose_key_points(breakpoint_id)` / `confirm_key_points(breakpoint_id, key_points)`
-- `check(breakpoint_id)`：闭卷检查
+- `propose_key_points(breakpoint_id, source, source_ref)` / `confirm_key_points(breakpoint_id, key_points)`
+- `generate_questions(breakpoint_id)` / `save_questions(breakpoint_id, questions)`
+- `check(breakpoint_id, answers, closed_book)`：闭卷检查 + 独立 judge + 写 evidence
 - `attach_evidence(breakpoint_id, evidence_type, source_ref, note)`：作品 / 外部验证
 - `due(within_days)`：给 scheduler / review
 - `summary(goal_id)`：给周检
@@ -73,7 +74,7 @@ v1 内置 4 个模板；用户 clone 后改 JSON/CLI；agent 可以提议，但�
   "e1": {
     "question_modes": {
       "K1": ["explain"],
-      "K2": ["predict", "debug", "apply"]
+      "K2": ["predict", "find_error", "apply"]
     },
     "coverage": "all_key_points",
     "pass_rule": "core_all_pass && score >= 0.8",
@@ -124,10 +125,10 @@ status:
 ## 6. 闭卷检查协议（K1 / K2）
 
 1. **加载/确认关键点**：3–7 个；每个有 `title`、`expected_points`、`importance`（core/normal）、`target_stage`（K1/K2）、`source_ref`。由 agent 从 source 抽取，用户确认后生效。
-2. **题卷覆盖**：每个关键点 ≥1 道题；凡是 `target_stage=K2` 的关键点，必须有 K2 题（怎么做/下一步/选哪个方法/哪里错），不能只问「是什么」；core 关键点 +1 道追问；总题量 5–10。超过 7 个关键点或 10 题 → 拒绝，要求 `coach-goals` 拆断点。
+2. **题卷覆盖**：每个关键点 ≥1 道题；凡是 `target_stage=K2` 的关键点，必须有 K2 题（怎么做/下一步/选哪个方法/哪里错），不能只问「是什么」；core 关键点 +1 道追问；总题量 5–10。题目的 `target_stage` 不得高于其关键点（store 强制）。超过 7 个关键点或 10 题 → 拒绝，要求 `coach-goals` 拆断点。agent 先 `generate_questions` 出候选，用户确认后 `save_questions` 生效。
 3. **K0 诊断**：如果用户连 K1 定义题都答不出，本次记 `current_stage=K0`，不产生掌握度；agent 转去补前置知识，而不是硬推 K2。
 4. **闭卷作答**：用户声明「闭卷」；系统记录这个声明，不做屏幕监控——检验的是「无资料条件下能否复述/应用」，不是「你有没有偷看」。
-5. **独立 judge**：单独调用（优先不同模型），输入 = 关键点 + expected_points + 题卷 + 答案 + rubric；输出每个关键点的 pass/score/rationale + 三维分数。
+5. **独立 judge**：单独调用（优先不同模型），输入 = 关键点 + expected_points + 题卷 + 答案 + rubric；输出每个关键点的 score/rationale + 三维分数。是否通过由代码按规则重算，不信任模型自报的 `passed` / 总分。
 6. **有效性校验**：所有关键点有题 + required 阶段题存在 + core 全过 + 总分 ≥80%；不满足则本次不通过，但 evidence 留痕。
 7. **写 evidence**：`evidence_type=closed_book`；`stage` = 本次题卷覆盖的最高 K 阶段（K1 或 K2）；`coverage_json` 记录 key_point → question → stage/score/pass；`judge_model`、`rubric_version`、`profile_version` 必填。
 8. **用户可 contest**：争议 evidence 标 `contested`，不计入掌握；重检用新题卷。
@@ -265,16 +266,27 @@ mastery_evidence (
 | 1 | schema v5（5 张表 + 4 个模板）+ profile clone / update + 校验 | 已实现（AI 初稿，待主人过手） |
 | 2 | 断点 / 关键点 / 题卷 / 证据 + K 状态机 + 复检 + contest + due / summary | 已实现（AI 初稿，待主人过手） |
 | 3 | `mastery.*` RPC + `marvis mastery` CLI | 已实现 |
-| 4 | 闭卷题卷生成 + 独立 judge + `check()` | 待做 |
+| 4 | 关键点建议 + 闭卷题卷生成 + 独立 judge + `check()` | 已实现（AI 初稿，待主人过手；真实模型 E2E 未跑） |
 
 实现口径补充：
 
 - `required` 只要求非空；`interview` 模板 required 为 K3/K4。`mastered` 判据 = required 的最高阶段 ≤ `current_stage`。
-- 复检按当前可闭卷阶段（≤K2）出题；失败 `regressed` + 降一级 + `fail_interval_days`（默认 3 天），连续失败继续降级并保持 3 天窗口；通过后从 7 天重新走。复检间隔由上一次排期推断，学习期检查不消耗 7→14→30 的节奏。通过检查会从全部非 contested 证据重算 `current_stage`，因此未被推翻的 K3/K4 可以恢复。
+- 复检按当前可闭卷阶段（≤K2）出题；失败 `regressed` + 降一级 + `fail_interval_days`（默认 3 天），连续失败继续降级并保持 3 天窗口；通过后从 7 天重新走。复检间隔由上一次排期推断，学习期检查不消耗 7→14→30 的节奏；artifact / external 首次达到 `mastered` 时以该时刻写入 `last_checked_at` 作为锚点（覆盖学习期检查时间），保证下一次复检通过后按 14 天推进。通过检查会从全部非 contested 证据重算 `current_stage`，因此未被推翻的 K3/K4 可以恢复。
 - 闭卷证据 `stage` 必须等于 coverage 的最高阶段；每个 `target_stage=K2` 的关键点必须有该关键点的 K2 coverage，不能只靠其它关键点的 K2 题凑数。
 - `contest` 是唯一允许的 evidence 更新（`contested` 0→1 + 时间 + 理由）；`current_stage` 按剩余非 contested 证据重算。
 - artifact / external 证据不要求先确认关键点；闭卷检查必须有 3–7 个 active 关键点和 5–10 道 active 题。
 - profile 编辑只影响新断点；旧断点按 `profile_snapshot_json` 解释（retarget 延后 v1.x）。
+
+切片 4 实现口径：
+
+- 模型分两角色：`generator`（关键点 / 题卷）与 `judge`（判卷），独立实例、独立调用；默认复用 extract provider 的 key / base URL / timeout，`MARVIS_MASTERY_MODEL` 覆盖生成模型，`MARVIS_MASTERY_JUDGE_MODEL` 配置不同 judge 模型。未配置 key 时手动 mastery 仍可用，模型方法返回 `4020`。
+- `propose_key_points(breakpoint_id, source, source_ref)`：从材料抽 3–7 个关键点，只返回候选、不落库；`source_ref` 由调用方给，模型不能自造。材料超 12k 字符截断。
+- `generate_questions(breakpoint_id)`：基于 active 关键点生成 5–10 题，只返回候选；每题 `target_stage` 不得高于其关键点，mode 必须在该 profile 的 `e1.question_modes` 内（未配置时 K1=explain、K2=非 explain）；system prompt 按 profile snapshot 动态生成可用题型，不硬编码 K1/K2 题型。用户确认后用 `save_questions` 落库。
+- `check(breakpoint_id, answers, closed_book, source_refs?|session_id?)`：必须显式 `closed_book=true`；答案必须覆盖全部 active 题且不能为空白（RPC 边界与服务层双重校验）；必须给 `source_refs` 或 `session_id` 作为证据来源。judge 逐题给 score / rationale + 三维分数，代码按题面派生 key_point / stage / coverage，并按 rubric 权重重算总分；`passed` 由代码判（全部关键点有覆盖、core 全过、K2 关键点有 K2 coverage、score ≥ 0.8），模型自报的 `passed` / `score` 不采用。单题 `passed = score ≥ 0.8`。
+- 首次通过 artifact / external 达到 `mastered` 时，把该时刻写入 `last_checked_at` 作为复检排期锚点（覆盖学习期检查时间）；否则下一次闭卷复检通过后无法推断 7 天档，会退回 7 天而不是推进到 14 天。
+- 模型输出非法或请求失败重试 1 次；`unavailable` 不重试。`judge_model` 记录 provider 返回的实际模型名，`rubric_version` 固定 `rubric-v1`（权重变化由 `profile_version` 记录）。
+- 题卷生成不自动落库，保持「agent 提议、用户确认」；复检前重新 `generate_questions` + `save_questions` 可换新题卷。
+- 切片 4 无 schema 变更。
 
 ## 13. 变更记录
 
@@ -282,3 +294,6 @@ mastery_evidence (
 - 2026-11-23 v0.2：掌握度拆成「E 证据强度 × K 能力阶段（K0–K4）」。原因：E0–E3 只描述证据有多硬，没描述能力到哪一级；「知道怎么做」是独立一级（K2），「连是什么都不知道」是 K0。
 - 2026-11-23 v0.3：简化为单一状态维度 K0–K4；证据类型（`closed_book`/`artifact`/`external`）降为 evidence 行的属性，不作为第二状态维度；去掉 E0 自报；K4 保留但按 profile 可选。原因：真实使用里证据类型几乎由阶段决定，E×K 矩阵是过度设计。
 - 2026-12-05 v0.4：实现对齐。`breakpoints` 增加 `profile_snapshot_json`（profile 编辑只影响新断点，旧断点按快照解释）；`mastery_evidence` 增加 `contested_at` / `contest_reason`，明确 `contest` 是唯一允许的更新；`mode` 增加 `mixed`（闭卷一份证据覆盖多题型）。原因：`profile_version` 若无定义快照无法真正解释旧证据；`contest(reason)` 的理由需要落库。
+- 2026-12-05 v0.5：切片 4 实现。新增 `propose_key_points` / `generate_questions` / `check` 三个模型方法；generator 与 judge 分离，judge 输出只提供逐题分数与三维分数，coverage / stage / passed 全部由代码派生并重算；题目的 `target_stage` 不得高于关键点（store 强制）。无 schema 变更。原因：闭卷结论必须可审计，不能把「是否通过」交给模型自报；题卷阶段高于关键点会把证据阶段抬到未覆盖的能力级。真实模型 E2E 未跑。
+- 2026-12-05 v0.6：切片 4 review 修复。`check` 拒绝空白答案（服务层与 RPC 边界）；出题 prompt 的可用题型按 profile 动态生成，去掉硬编码 K1/K2 题型；artifact / external 首次达成 `mastered` 时写入 `last_checked_at` 作为复检排期锚点，修复下一次复检后 7→14 推进丢失。无 schema 变更。
+- 2026-12-05 v0.7：真实链路验证。真实 gateway + CLI 用本地 fake provider 走通 create → propose → keypoints → gen-questions → questions → check → due → summary，断点 K0 → K2；真实模型 E2E 在 OpenCode Go 端点发现缺少 `x-opencode-session` 会 400，补齐后遇账号月度配额 429，标记 BLOCKED。无 schema 变更。

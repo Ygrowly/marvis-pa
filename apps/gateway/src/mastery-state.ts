@@ -227,6 +227,11 @@ export function applyEvidence(input: ApplyEvidenceInput): MasteryStateSnapshot {
     : isMastered(currentStage, profile.required)
       ? 'mastered'
       : 'learning';
+  // Anchor the recheck cadence at the moment mastery is first reached without a
+  // closed-book check (e.g. interview profile: artifact + external). A stale
+  // learning-check timestamp would make 7 -> 14 inference restart at 7.
+  const masteredNow =
+    status === 'mastered' && (state.status !== 'mastered' || state.lastCheckedAt === null);
   return {
     currentStage,
     status,
@@ -234,7 +239,7 @@ export function applyEvidence(input: ApplyEvidenceInput): MasteryStateSnapshot {
       status === 'mastered'
         ? (state.nextCheckAt ?? addDays(now, nextRecheckIntervalDays(state, profile)).toISOString())
         : state.nextCheckAt,
-    lastCheckedAt: state.lastCheckedAt,
+    lastCheckedAt: masteredNow ? now.toISOString() : state.lastCheckedAt,
   };
 }
 
