@@ -189,6 +189,7 @@ INDEX memory_extract_runs (status, started_at DESC)
 ```
 
 - 启动补跑取每个 session 已完成 run 中 `to_event_id` 最大的那条（不是最近完成的；手动回填旧区间不应让补跑跳过新事件），从下一条事件继续。
+- 同一 session 的抽取在 gateway 进程内串行（per-session 队列）；`session_end` / `catch_up` 在拿到锁后重新计算续抽窗口，避免并发触发读到同一个 `fromSeq` 重复写。跨进程并发不在 v1 范围（gateway 单写者）。显式手动区间仍按调用方给定，不强制幂等。
 - `failed` 从同一 `from_event_id` 重试；`skipped` 不自动重试，除非用户手动。
 - 手动重跑同一区间：**不保证幂等**；模型返回 `create` 时可能新建重复记忆。同 scope 的已有记忆会进 prompt 供模型选择 `merge`，但不是代码级去重。
 - run 表是投影 / 审计；事件日志是真相；DB 丢了可从事件日志重抽。
@@ -249,6 +250,8 @@ INDEX memory_extract_runs (status, started_at DESC)
 ```
 
 ## 9. 变更记录
+
+- 2026-12-06：同 session 抽取串行化。`MemoryExtractService` 增加 per-session 进程内队列；`session_end` / `catch_up` 的续抽窗口在锁内计算，避免并发触发重复写候选；显式手动区间语义不变。回归测试用阻塞模型制造重叠触发，验证只产生 1 条 run / 1 条记忆 / 1 次模型调用（变异去掉锁时测试失败）。验证：`verify:full` PASS（67 files / 657 tests）。
 
 - 2026-12-05（v0.7，评审修正）：`session_end` 不再从 0 重抽整段，改为和 catch-up 共用「上次 completed run 之后」的续抽窗口；`lastCompleted` 按最大 `to_event_id` 选择，手动回填旧区间不会让补跑跳过新事件；模型返回的 `costUsd` 累加写入 run（含重试）；文档澄清：跨 run 不保证幂等、sensitive subject 脱敏导致 merge target 不可用、任务清单 / 掌握度证据只靠 prompt、`session/end` 与空闲触发未接线。验证：抽取目标集 3 files / 28 tests；全量 `verify:full` PASS（见 PLAN）。
 - 2026-11-25：memory-extract 对齐。决定：会话结束 + 手动 + 启动补跑；四类都抽、procedure 从严；只写 candidate + evidence；FTS5 去重 + 冲突提议；敏感内容入库但只本地 / 不进 eval / 导出脱敏；`memory_extract_runs` 做幂等与成本。

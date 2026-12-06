@@ -1,4 +1,4 @@
-import type { EvalCase, SqliteEvalRepository } from './eval-store.js';
+import type { EvalCase, EvalSetRecord, SqliteEvalRepository } from './eval-store.js';
 
 const GOAL = {
   title: '闭卷讲清 RAG',
@@ -394,12 +394,33 @@ export const SEED_SETS: readonly SeedSetDefinition[] = [
   },
 ];
 
-/** Idempotent: only creates version 1 when the set name does not exist. */
-export async function ensureEvalSeedSets(repo: SqliteEvalRepository): Promise<{ created: number }> {
+/**
+ * Idempotent by content: an unchanged seed leaves the latest version alone, a
+ * changed seed appends the next version so old runs keep their pinned cases.
+ * Seeded set names are code-owned; custom sets must use another name.
+ *
+ * Serialized in-process so two concurrent `eval.seed` / startup calls cannot
+ * both observe the old content and create duplicate versions.
+ */
+let seedQueue: Promise<unknown> = Promise.resolve();
+
+export function ensureEvalSeedSets(
+  repo: SqliteEvalRepository,
+  seeds: readonly SeedSetDefinition[] = SEED_SETS,
+): Promise<{ created: number }> {
+  const next = seedQueue.catch(() => undefined).then(() => ensureEvalSeedSetsUnlocked(repo, seeds));
+  seedQueue = next;
+  return next;
+}
+
+async function ensureEvalSeedSetsUnlocked(
+  repo: SqliteEvalRepository,
+  seeds: readonly SeedSetDefinition[],
+): Promise<{ created: number }> {
   let created = 0;
-  for (const seed of SEED_SETS) {
+  for (const seed of seeds) {
     const existing = await repo.getSetByName(seed.name);
-    if (existing !== null) continue;
+    if (existing !== null && matchesSeed(existing, seed)) continue;
     await repo.createSet({
       name: seed.name,
       cases: seed.cases,
@@ -408,4 +429,29 @@ export async function ensureEvalSeedSets(repo: SqliteEvalRepository): Promise<{ 
     created += 1;
   }
   return { created };
+}
+
+function matchesSeed(existing: EvalSetRecord, seed: SeedSetDefinition): boolean {
+  return (
+    canonicalJson(existing.cases) === canonicalJson(seed.cases) &&
+    canonicalJson(existing.rubric) === canonicalJson(seed.rubric)
+  );
+}
+
+/** Key-order-insensitive JSON so DB round-trips and literals compare cleanly. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(sortJson(value)) ?? 'null';
+}
+
+function sortJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortJson);
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .map((key) => [key, sortJson(record[key])]),
+    );
+  }
+  return value;
 }

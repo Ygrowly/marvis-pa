@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { openGatewayDatabase } from './db.js';
 import { runEvalAb, runEvalSet } from './eval-runner.js';
-import { ensureEvalSeedSets, GOAL_ENTRY_CASES, MEMORY_INJECT_CASES } from './eval-seed.js';
+import {
+  ensureEvalSeedSets,
+  GOAL_ENTRY_CASES,
+  MEMORY_INJECT_CASES,
+  type SeedSetDefinition,
+} from './eval-seed.js';
 import { SqliteEvalRepository } from './eval-store.js';
 
 const dbs: ReturnType<typeof openGatewayDatabase>[] = [];
@@ -26,6 +31,63 @@ describe('eval runners', () => {
       'goal_entry',
       'memory_inject',
     ]);
+  });
+
+  it('bumps the seed version only when content changes', async () => {
+    const db = openGatewayDatabase(':memory:');
+    dbs.push(db);
+    const store = new SqliteEvalRepository(db);
+    const seed = (topic: string, passRule = 'topic matches'): SeedSetDefinition => ({
+      name: 'memory_inject',
+      cases: [{ id: 'seed-case', input: { topic }, expected: { topic } }],
+      rubric: { pass_rule: passRule },
+    });
+
+    expect(await ensureEvalSeedSets(store, [seed('a')])).toEqual({ created: 1 });
+    expect((await store.getSetByName('memory_inject'))?.version).toBe(1);
+    expect(await ensureEvalSeedSets(store, [seed('a')])).toEqual({ created: 0 });
+    // Key order must not count as a content change.
+    expect(
+      await ensureEvalSeedSets(store, [
+        {
+          rubric: { pass_rule: 'topic matches' },
+          cases: [{ expected: { topic: 'a' }, id: 'seed-case', input: { topic: 'a' } }],
+          name: 'memory_inject',
+        },
+      ]),
+    ).toEqual({ created: 0 });
+
+    expect(await ensureEvalSeedSets(store, [seed('b')])).toEqual({ created: 1 });
+    const latest = await store.getSetByName('memory_inject');
+    expect(latest?.version).toBe(2);
+    expect(latest?.cases[0]?.input).toEqual({ topic: 'b' });
+    expect((await store.getSetByName('memory_inject', 1))?.cases[0]?.input).toEqual({
+      topic: 'a',
+    });
+    expect(await ensureEvalSeedSets(store, [seed('b')])).toEqual({ created: 0 });
+
+    expect(await ensureEvalSeedSets(store, [seed('b', 'topic equals')])).toEqual({ created: 1 });
+    expect((await store.getSetByName('memory_inject'))?.version).toBe(3);
+    expect(await ensureEvalSeedSets(store, [seed('b', 'topic equals')])).toEqual({ created: 0 });
+  });
+
+  it('serializes concurrent seed calls', async () => {
+    const db = openGatewayDatabase(':memory:');
+    dbs.push(db);
+    const store = new SqliteEvalRepository(db);
+    const seed: SeedSetDefinition = {
+      name: 'memory_inject',
+      cases: [{ id: 'seed-case', input: { topic: 'a' }, expected: { topic: 'a' } }],
+      rubric: { pass_rule: 'topic matches' },
+    };
+
+    const [first, second] = await Promise.all([
+      ensureEvalSeedSets(store, [seed]),
+      ensureEvalSeedSets(store, [seed]),
+    ]);
+
+    expect(first.created + second.created).toBe(1);
+    expect(await store.listSets('memory_inject')).toHaveLength(1);
   });
 
   it('passes every goal_entry seed case against a fresh in-memory DB', async () => {

@@ -82,6 +82,7 @@ v1 先做 5 组；每组定义口径，数字必须带样本量，没数据标 `
 ### 5.1 Set
 
 - 版本化：`eval_sets(name, version)`；case 改动 → version + 1；旧 run 保留旧版本。
+- seed set 由 gateway 启动或 `eval.seed` RPC 触发时按内容维护（进程内串行）：`cases` + `rubric` 的 canonical JSON 不变则跳过；变化则自动创建下一版本，旧 run 仍 pin 旧版本。seed 名下的 set 由代码拥有，自定义 set 用其它 name。
 - 每个 case：`id`、`input`、`expected` / `rubric`、`tags`、`source_badcase_id`、`severity`。
 - rubric 固定维度；v1 沿用「准确性 / 完整性 / 可执行性」或按 set 自定义；版本化。
 - case 不追求多，追求覆盖硬规则和真实 badcase；seed 10–20/组。
@@ -254,4 +255,5 @@ status：verified → closed。
 
 - 2026-11-24：eval 对齐。决定：产品 dashboard 与 agent eval 分开；v1 三个 agent eval（goal_entry / dispatch / review_attribution）；设计现在、M2/M3 seed、M4 全量；P0/P1 badcase 必须 regression + 变异自证；3 张表；judge 独立 + 人工校准。
 - 2026-12-05：M2-6 落地。schema v7（`eval_sets` / `eval_runs` / `badcases`）；`goal_entry` 12 条 + `memory_inject` 13 条 seed；确定性 runner（`coach.*` RPC / `injectMemories`）；`eval.ab` 比较 `chat` vs `morning_plan` 预算；`eval.*` RPC + `marvis eval` CLI；gateway 启动幂等 seed。记忆命中率 / A/B 由 v1.x 提前到 M2 的离线确定性基线；4 周生产数据与人工盲评仍 NOT RUN。judge / dispatch / review_attribution / badcase 写入与 regression gate 仍按 M3–M4。
+- 2026-12-06：seed 升版。`ensureEvalSeedSets` 改为内容判定（`cases` + `rubric` canonical JSON）：内容不变跳过，变化自动创建下一版本，旧 run 保留旧 `set_version`；避免改 seed 后旧库永远跑旧 case。补幂等 / 升版 / 旧版本保留单测。验证：`verify:full` PASS（67 files / 657 tests）。
 - 2026-12-05（M2-6 review 修复）：`eval.run --scenario` 不再沿用 case 原本的 expected，改用与 `eval.ab` 相同的 budget-independent ground truth；ground truth 计算 subject 上限时排除契约 pinned（pinned + user + normal；agent pinned 按普通记忆参与上限与阈值），避免把正确注入判错。补 scenario override、pinned+subject、agent pinned+subject 三条回归测试；契约判定抽到 `memory-inject.ts` 的 `isContractPinned`，评测与注入核心共用，并补四组合真值表单测。
