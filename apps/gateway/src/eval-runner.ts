@@ -13,6 +13,7 @@ import { SqliteMasteryRepository } from './mastery-store.js';
 import {
   type InjectSubject,
   injectMemories,
+  isContractPinned,
   MAX_ITEMS_PER_SUBJECT,
   type MemoryInjectStore,
   RELEVANCE_THRESHOLD,
@@ -33,7 +34,11 @@ const FIXED_MS = Date.parse(FIXED_AT);
 
 export interface RunEvalOptions {
   readonly agentVersion: string;
-  /** memory_inject only: overrides each case's declared scenario. */
+  /**
+   * memory_inject only: runs every case under this scenario against the same
+   * budget-independent ground truth used by A/B. Case-level expected ids only
+   * apply when each case chooses its own scenario.
+   */
   readonly scenario?: string;
   readonly scenarioA?: string;
   readonly scenarioB?: string;
@@ -78,15 +83,22 @@ export async function runEvalSet(
     throw new EvalValidationError(`scenario is only supported for memory_inject, not ${set.name}`);
   }
   const started = Date.now();
-  const results = await runCases(set, options.scenario);
+  const scenario = options.scenario;
+  const results =
+    set.name === 'memory_inject' && scenario !== undefined
+      ? await runMemoryInjectBudgetArm(set, scenario)
+      : await runCases(set);
   return repo.recordRun({
     setId: set.id,
     agentVersion: options.agentVersion,
     model: 'deterministic',
     promptVersions: {
       runner: `${set.name}-v1`,
-      scoring: 'case_expected_v1',
-      ...(options.scenario === undefined ? {} : { scenario: options.scenario }),
+      scoring:
+        set.name === 'memory_inject' && scenario !== undefined
+          ? 'budget_ground_truth_v1'
+          : 'case_expected_v1',
+      ...(scenario === undefined ? {} : { scenario }),
     },
     judgeModel: null,
     results,
@@ -108,8 +120,8 @@ export async function runEvalAb(
   }
   const scenarioA = options.scenarioA ?? 'chat';
   const scenarioB = options.scenarioB ?? 'morning_plan';
-  const resultsA = await runMemoryInjectAbArm(set, scenarioA);
-  const resultsB = await runMemoryInjectAbArm(set, scenarioB);
+  const resultsA = await runMemoryInjectBudgetArm(set, scenarioA);
+  const resultsB = await runMemoryInjectBudgetArm(set, scenarioB);
   const runA = await repo.recordRun({
     setId: set.id,
     agentVersion: options.agentVersion,
@@ -141,15 +153,12 @@ export async function runEvalAb(
   };
 }
 
-async function runCases(
-  set: EvalSetRecord,
-  scenarioOverride: string | undefined,
-): Promise<EvalResult[]> {
+async function runCases(set: EvalSetRecord): Promise<EvalResult[]> {
   switch (set.name) {
     case 'goal_entry':
       return runGoalEntrySet(set);
     case 'memory_inject':
-      return runMemoryInjectSet(set, scenarioOverride);
+      return runMemoryInjectSet(set);
     default:
       throw new EvalValidationError(`no deterministic runner for eval set ${set.name}`);
   }
@@ -356,23 +365,26 @@ interface MemoryInjectCaseInput {
   readonly forbidden_ids?: readonly string[];
 }
 
-async function runMemoryInjectSet(
-  set: EvalSetRecord,
-  scenarioOverride: string | undefined,
-): Promise<EvalResult[]> {
+async function runMemoryInjectSet(set: EvalSetRecord): Promise<EvalResult[]> {
   const results: EvalResult[] = [];
   for (const item of set.cases) {
-    results.push(await runMemoryInjectCase(item, scenarioOverride));
+    results.push(await runMemoryInjectCase(item, undefined));
   }
   return results;
 }
 
 /**
- * A/B arm: score against a budget-independent ground truth (all normal
- * memories above the relevance threshold), so the comparison measures what a
- * profile keeps rather than reusing expectations written for one budget.
+ * Budget arm: score against a budget-independent ground truth (all normal,
+ * non-contract-pinned memories above the relevance threshold), so the
+ * comparison measures what a profile keeps rather than reusing expectations
+ * written for one budget. Contract-pinned memories (pinned, user authority,
+ * normal sensitivity) are injected separately; they are neither expected here
+ * nor counted against the subject cap. Sensitive memories stay forbidden.
  */
-async function runMemoryInjectAbArm(set: EvalSetRecord, scenario: string): Promise<EvalResult[]> {
+async function runMemoryInjectBudgetArm(
+  set: EvalSetRecord,
+  scenario: string,
+): Promise<EvalResult[]> {
   const results: EvalResult[] = [];
   for (const item of set.cases) {
     const input = parseMemoryInjectInput(item.input);
@@ -388,9 +400,12 @@ async function runMemoryInjectAbArm(set: EvalSetRecord, scenario: string): Promi
 }
 
 /**
- * Ground truth for the A/B arms, independent of any one budget but not of the
- * other hard rules: sensitive and weak memories are forbidden, and only the
- * first `MAX_ITEMS_PER_SUBJECT` normal memories of a subject are expected.
+ * Ground truth for the budget arms, independent of any one budget but not of
+ * the other hard rules: sensitive and weak memories are forbidden, and only
+ * the first `MAX_ITEMS_PER_SUBJECT` non-contract-pinned memories of a subject
+ * are expected. Contract-pinned memories are ignored because the injector puts
+ * them in a separate contract block without consuming the subject cap; pinned
+ * memories that do not meet the contract conditions still count normally.
  */
 function budgetGroundTruth(input: MemoryInjectCaseInput): {
   readonly expected: readonly string[];
@@ -399,7 +414,9 @@ function budgetGroundTruth(input: MemoryInjectCaseInput): {
   const eligible = input.memories
     .filter(
       (memory) =>
-        (memory.sensitivity ?? 'normal') === 'normal' && memory.relevance >= RELEVANCE_THRESHOLD,
+        !isSeedContractPinned(memory) &&
+        (memory.sensitivity ?? 'normal') === 'normal' &&
+        memory.relevance >= RELEVANCE_THRESHOLD,
     )
     .sort((a, b) => b.relevance - a.relevance || a.id.localeCompare(b.id));
   const perSubject = new Map<string, number>();
@@ -422,10 +439,23 @@ function budgetGroundTruth(input: MemoryInjectCaseInput): {
     .filter(
       (memory) =>
         memory.sensitivity === 'sensitive' ||
-        (memory.pinned !== true && memory.relevance < RELEVANCE_THRESHOLD),
+        (!isSeedContractPinned(memory) && memory.relevance < RELEVANCE_THRESHOLD),
     )
     .map((memory) => memory.id);
   return { expected, forbidden: [...forbidden, ...overSubjectCap] };
+}
+
+/**
+ * Normalize seed defaults exactly as `toMemoryRecord` does, then ask the
+ * injector's own predicate so eval and runtime cannot disagree on what counts
+ * as contract-pinned.
+ */
+function isSeedContractPinned(memory: SeedMemory): boolean {
+  return isContractPinned({
+    pinned: memory.pinned ?? false,
+    authority: memory.authority ?? 'user',
+    sensitivity: memory.sensitivity ?? 'normal',
+  });
 }
 
 async function runMemoryInjectCase(

@@ -3,6 +3,7 @@ import {
   DEFAULT_PROFILE,
   estimateTokens,
   injectMemories,
+  isContractPinned,
   type MemoryInjectStore,
   PINNED_PROFILE,
   profileForScenario,
@@ -115,6 +116,16 @@ describe('profiles', () => {
   it('falls back to the default profile for an unknown scenario', () => {
     expect(profileForScenario('unknown')).toEqual(DEFAULT_PROFILE);
     expect(profileForScenario(undefined)).toEqual(DEFAULT_PROFILE);
+  });
+});
+
+describe('isContractPinned', () => {
+  it('requires pinned, user authority, and normal sensitivity together', () => {
+    const base = record({ pinned: true });
+    expect(isContractPinned(base)).toBe(true);
+    expect(isContractPinned({ ...base, pinned: false })).toBe(false);
+    expect(isContractPinned({ ...base, authority: 'agent' })).toBe(false);
+    expect(isContractPinned({ ...base, sensitivity: 'sensitive' })).toBe(false);
   });
 });
 

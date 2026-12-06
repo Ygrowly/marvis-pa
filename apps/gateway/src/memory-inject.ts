@@ -46,6 +46,18 @@ export const RELEVANCE_THRESHOLD = 0.35;
 export const MAX_SEARCH_CANDIDATES = 20;
 export const MAX_ITEMS_PER_SUBJECT = 2;
 
+/**
+ * Contract-block eligibility, shared with eval ground truth so the scorer
+ * cannot drift from the injector. `pinned` alone is not enough: only
+ * user-authority, non-sensitive pinned memories bypass the threshold and the
+ * subject cap. Agent-pinned memories stay normal search hits.
+ */
+export function isContractPinned(
+  memory: Pick<MemoryRecord, 'pinned' | 'authority' | 'sensitivity'>,
+): boolean {
+  return memory.pinned && memory.authority === 'user' && memory.sensitivity === 'normal';
+}
+
 /** Directive bounds shared by the gateway writer and the plugin parser. */
 export const MAX_INJECT_BLOCK_CHARS = 20_000;
 export const MAX_INJECT_REPLACEMENTS = 20;
@@ -224,7 +236,7 @@ export async function injectMemories(
   // Sensitive content stays local: the model provider is external, so it is
   // filtered here even though the store could return it on request.
   const pinned = pinnedRows
-    .filter((memory) => memory.authority === 'user' && memory.sensitivity === 'normal')
+    .filter(isContractPinned)
     .sort(byImportanceThenUpdated)
     .slice(0, PINNED_PROFILE.maxItems);
 

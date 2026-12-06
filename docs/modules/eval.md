@@ -49,7 +49,8 @@
 
 - M2-6 已落 `goal_entry` 12 条 / `memory_inject` 13 条 seed（确定性硬规则；memory 原在 v1.x，按 `PLAN.md` M2 验收提前到 M2）；`dispatch` / `review_attribution` 留 M3。
 - `goal_entry` runner 每条 case 起全新内存库跑真实 `coach.*` RPC；`memory_inject` runner 用 fake store 跑真实 `injectMemories`。
-- A/B：同一组 `memory_inject` cases 分别用 `chat` / `morning_plan` 预算跑；ground truth 取「所有 relevance ≥ 阈值且非敏感」的记忆，避免用某个预算的 expected 去评另一个预算。
+- A/B：同一组 `memory_inject` cases 分别用 `chat` / `morning_plan` 预算跑；ground truth 取所有 relevance ≥ 阈值、非敏感、非契约 pinned 的记忆，再按 subject 上限截断（超出的非契约 pinned 进 forbidden），避免用某个预算的 expected 去评另一个预算。契约 pinned（pinned + user authority + normal）走独立契约块，不占 subject 上限，不参与 expected 对照；敏感记忆始终 forbidden。非契约 pinned（如 agent authority）按普通记忆参与上限与阈值。
+- `eval.run` 不带 `scenario` 时按 case 的 `expected_ids` 评分；带 `scenario` 时使用与 A/B 相同的 budget-independent ground truth（契约 pinned 同样不占 subject 上限），用于衡量单个预算，不再沿用 case 原本的 expected。
 
 - 每组 seed 10–20 个 case（**假设，待验证**）；M4 扩到 30+。
 - 硬规则用代码断言；judge 只判「改写质量 / 选择理由 / 归因质量」，降低 judge 方差和成本。
@@ -253,3 +254,4 @@ status：verified → closed。
 
 - 2026-11-24：eval 对齐。决定：产品 dashboard 与 agent eval 分开；v1 三个 agent eval（goal_entry / dispatch / review_attribution）；设计现在、M2/M3 seed、M4 全量；P0/P1 badcase 必须 regression + 变异自证；3 张表；judge 独立 + 人工校准。
 - 2026-12-05：M2-6 落地。schema v7（`eval_sets` / `eval_runs` / `badcases`）；`goal_entry` 12 条 + `memory_inject` 13 条 seed；确定性 runner（`coach.*` RPC / `injectMemories`）；`eval.ab` 比较 `chat` vs `morning_plan` 预算；`eval.*` RPC + `marvis eval` CLI；gateway 启动幂等 seed。记忆命中率 / A/B 由 v1.x 提前到 M2 的离线确定性基线；4 周生产数据与人工盲评仍 NOT RUN。judge / dispatch / review_attribution / badcase 写入与 regression gate 仍按 M3–M4。
+- 2026-12-05（M2-6 review 修复）：`eval.run --scenario` 不再沿用 case 原本的 expected，改用与 `eval.ab` 相同的 budget-independent ground truth；ground truth 计算 subject 上限时排除契约 pinned（pinned + user + normal；agent pinned 按普通记忆参与上限与阈值），避免把正确注入判错。补 scenario override、pinned+subject、agent pinned+subject 三条回归测试；契约判定抽到 `memory-inject.ts` 的 `isContractPinned`，评测与注入核心共用，并补四组合真值表单测。

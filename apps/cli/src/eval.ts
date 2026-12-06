@@ -372,6 +372,10 @@ commands:
   ab [name] [--version <n>] [--agent-version <v>] [--a <scenario>] [--b <scenario>] [--json]
   seed [--json]
 
+notes:
+  run --scenario only applies to memory_inject; it scores against the
+  budget-independent ground truth (same as ab), not each case's expected ids.
+
 options:
   --json   print the raw RPC result`;
 }

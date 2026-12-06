@@ -62,6 +62,105 @@ describe('eval runners', () => {
     expect(run.results.every((result) => result.metrics !== undefined)).toBe(true);
   });
 
+  it('scores a memory_inject scenario override against budget ground truth', async () => {
+    const store = await seeded();
+    const set = await store.getSetByName('memory_inject');
+    if (set === null) throw new Error('missing memory_inject set');
+    const run = await runEvalSet(store, set, { agentVersion: 'test', scenario: 'morning_plan' });
+    expect(run.promptVersions.scoring).toBe('budget_ground_truth_v1');
+    expect(run.promptVersions.scenario).toBe('morning_plan');
+    expect(run.passRate).toBeCloseTo(9 / 13, 10);
+    expect(run.results.filter((result) => !result.passed).map((result) => result.caseId)).toEqual([
+      'MI-07',
+      'MI-08',
+      'MI-09',
+      'MI-13',
+    ]);
+    // Pinned memories still inject correctly and must not be penalized by the
+    // subject cap or the relevance threshold.
+    const mi04 = run.results.find((result) => result.caseId === 'MI-04');
+    expect(mi04?.passed).toBe(true);
+    const mi04Actual = (mi04?.actual as { memory_ids?: readonly string[] } | undefined)?.memory_ids;
+    expect(mi04Actual).toContain('m-pin');
+  });
+
+  it('does not count pinned memories against the subject cap in A/B ground truth', async () => {
+    const db = openGatewayDatabase(':memory:');
+    dbs.push(db);
+    const store = new SqliteEvalRepository(db);
+    const set = await store.createSet({
+      name: 'memory_inject',
+      cases: [
+        {
+          id: 'pinned-subject',
+          input: {
+            query: 'q',
+            memories: [
+              {
+                id: 'pin',
+                content: 'pinned contract',
+                relevance: 0.9,
+                pinned: true,
+                subject: 'project:p1',
+              },
+              { id: 'm2', content: 'normal two', relevance: 0.8, subject: 'project:p1' },
+              { id: 'm3', content: 'normal three', relevance: 0.7, subject: 'project:p1' },
+            ],
+            expected_ids: ['pin', 'm2', 'm3'],
+          },
+          expected: { expected_ids: ['pin', 'm2', 'm3'] },
+        },
+      ],
+    });
+    const result = await runEvalAb(store, set, { agentVersion: 'test' });
+    expect(result.comparison.cases[0]?.passedA).toBe(true);
+    expect(result.comparison.cases[0]?.passedB).toBe(true);
+    expect(result.comparison.cases[0]?.scoreA).toBe(1);
+    expect(result.comparison.cases[0]?.scoreB).toBe(1);
+  });
+
+  it('keeps agent-pinned memories inside the subject cap in A/B ground truth', async () => {
+    const db = openGatewayDatabase(':memory:');
+    dbs.push(db);
+    const store = new SqliteEvalRepository(db);
+    const set = await store.createSet({
+      name: 'memory_inject',
+      cases: [
+        {
+          id: 'agent-pinned-subject',
+          input: {
+            query: 'q',
+            memories: [
+              {
+                id: 'pin',
+                content: 'agent pinned',
+                relevance: 0.9,
+                pinned: true,
+                authority: 'agent',
+                subject: 'project:p1',
+              },
+              { id: 'm2', content: 'normal two', relevance: 0.8, subject: 'project:p1' },
+              { id: 'm3', content: 'normal three', relevance: 0.7, subject: 'project:p1' },
+            ],
+            expected_ids: ['pin', 'm2'],
+          },
+          expected: { expected_ids: ['pin', 'm2'] },
+        },
+      ],
+    });
+    const result = await runEvalAb(store, set, { agentVersion: 'test' });
+    expect(result.comparison.cases[0]?.passedA).toBe(true);
+    expect(result.comparison.cases[0]?.passedB).toBe(true);
+    // The injector only promotes user-authority pinned memories to the contract
+    // block; an agent-pinned memory is a normal search hit under the subject cap.
+    const actual = (
+      result.runA.results[0]?.actual as { memory_ids?: readonly string[] } | undefined
+    )?.memory_ids;
+    expect(actual).toContain('pin');
+    expect(actual).toContain('m2');
+    expect(actual).not.toContain('m3');
+  });
+
   it('reports a failing case with the expected and actual ids', async () => {
     const db = openGatewayDatabase(':memory:');
     dbs.push(db);
