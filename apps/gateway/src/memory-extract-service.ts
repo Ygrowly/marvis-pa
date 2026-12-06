@@ -57,6 +57,13 @@ export interface MemoryExtractRunner {
  * turns a session id into its log events and decides where catch-up resumes.
  */
 export class MemoryExtractService implements MemoryExtractRunner {
+  /**
+   * Serializes extraction per session inside this gateway process. Without
+   * this, `session_end` (fire-and-forget) and catch-up/manual runs can read
+   * the same resume window and both write candidates for the same events.
+   */
+  private readonly sessionLocks = new Map<string, Promise<unknown>>();
+
   constructor(private readonly deps: MemoryExtractServiceDeps) {}
 
   async extractSession(
@@ -67,6 +74,16 @@ export class MemoryExtractService implements MemoryExtractRunner {
     if (!isSafeSessionId(sessionId)) {
       throw new Error('unsafe session id');
     }
+    return this.withSessionLock(sessionId, () =>
+      this.extractSessionUnlocked(sessionId, trigger, options),
+    );
+  }
+
+  private async extractSessionUnlocked(
+    sessionId: string,
+    trigger: ExtractTrigger,
+    options: ExtractSessionOptions,
+  ): Promise<ExtractRunRecord> {
     const session = await readExtractSession(this.deps.dshHome, sessionId);
     return extractMemories(
       {
@@ -86,6 +103,19 @@ export class MemoryExtractService implements MemoryExtractRunner {
     );
   }
 
+  private withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.sessionLocks.get(sessionId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(task);
+    this.sessionLocks.set(sessionId, next);
+    const cleanup = () => {
+      if (this.sessionLocks.get(sessionId) === next) {
+        this.sessionLocks.delete(sessionId);
+      }
+    };
+    next.then(cleanup, cleanup);
+    return next;
+  }
+
   /**
    * Fire-and-forget: `session.archive` must not wait on a model call. Resume
    * after the last completed run, like catch-up, instead of re-sending the
@@ -101,6 +131,10 @@ export class MemoryExtractService implements MemoryExtractRunner {
     if (!isSafeSessionId(sessionId)) {
       throw new Error('unsafe session id');
     }
+    await this.withSessionLock(sessionId, () => this.runSessionEndUnlocked(sessionId));
+  }
+
+  private async runSessionEndUnlocked(sessionId: string): Promise<void> {
     let window: ResumeWindow;
     try {
       window = await this.resumeWindow(sessionId);
@@ -117,7 +151,7 @@ export class MemoryExtractService implements MemoryExtractRunner {
       this.deps.logger?.warn(`memory extract session_end: bad run bound for ${sessionId}`);
       return;
     }
-    await this.extractSession(sessionId, 'session_end', { fromSeq: window.fromSeq });
+    await this.extractSessionUnlocked(sessionId, 'session_end', { fromSeq: window.fromSeq });
   }
 
   /**
@@ -158,7 +192,17 @@ export class MemoryExtractService implements MemoryExtractRunner {
     return { scanned, extracted, skipped, failed };
   }
 
-  private async catchUpSession(sessionId: string): Promise<'extracted' | 'skipped' | 'failed'> {
+  private catchUpSession(sessionId: string): Promise<'extracted' | 'skipped' | 'failed'> {
+    if (!isSafeSessionId(sessionId)) {
+      this.deps.logger?.warn('memory extract catch-up: unsafe session id');
+      return Promise.resolve('failed');
+    }
+    return this.withSessionLock(sessionId, () => this.catchUpSessionUnlocked(sessionId));
+  }
+
+  private async catchUpSessionUnlocked(
+    sessionId: string,
+  ): Promise<'extracted' | 'skipped' | 'failed'> {
     try {
       const window = await this.resumeWindow(sessionId);
       if (window === 'no_events') {
@@ -168,7 +212,9 @@ export class MemoryExtractService implements MemoryExtractRunner {
         this.deps.logger?.warn(`memory extract catch-up: bad run bound for ${sessionId}`);
         return 'failed';
       }
-      const run = await this.extractSession(sessionId, 'catch_up', { fromSeq: window.fromSeq });
+      const run = await this.extractSessionUnlocked(sessionId, 'catch_up', {
+        fromSeq: window.fromSeq,
+      });
       if (run.status === 'completed') {
         return 'extracted';
       }

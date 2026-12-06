@@ -1,5 +1,9 @@
 import { isRecord, RPC_ERROR_CODES } from '@marvis/shared';
 import { BudgetExtraError, type ExtraBudget } from './budget.js';
+import { handleCoachRpc } from './coach-goals-rpc.js';
+import type { SqliteCoachGoalsRepository } from './coach-goals-store.js';
+import { handleEvalRpc } from './eval-rpc.js';
+import type { SqliteEvalRepository } from './eval-store.js';
 import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
 import type { MasteryCheckRunner } from './mastery-check.js';
 import { handleMasteryRpc } from './mastery-rpc.js';
@@ -63,6 +67,8 @@ export interface RpcDependencies {
   readonly extract?: MemoryExtractRunner;
   readonly mastery?: SqliteMasteryRepository;
   readonly masteryCheck?: MasteryCheckRunner;
+  readonly coach?: SqliteCoachGoalsRepository;
+  readonly eval?: SqliteEvalRepository;
 }
 
 /**
@@ -149,6 +155,23 @@ export async function handleRpc(
         dependencies.mastery,
         dependencies.masteryCheck,
       );
+    case 'coach.goal_create':
+    case 'coach.goal_update':
+    case 'coach.goal_list':
+    case 'coach.goal_get':
+    case 'coach.obstacle_add':
+    case 'coach.obstacle_select_main':
+    case 'coach.strategy_add':
+    case 'coach.breakpoint_propose':
+    case 'coach.summary':
+      return handleCoachRpc(body.method, id, body.params, dependencies.coach, dependencies.mastery);
+    case 'eval.set_list':
+    case 'eval.set_get':
+    case 'eval.run':
+    case 'eval.run_list':
+    case 'eval.ab':
+    case 'eval.seed':
+      return handleEvalRpc(body.method, id, body.params, dependencies.eval);
     default:
       return failure(id, RPC_ERROR_CODES.methodNotFound, 'Method not found');
   }

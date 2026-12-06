@@ -1,7 +1,7 @@
 # memory-store（记忆存储）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.5（2026-12-01，M2-1 治理层 + 转正分层：scope + authority/pinned + rejected-value tombstone + append-only audit；`user_stated` 直接 active，`inferred` 偏好/流程人工确认，低价值候选 30 天归档）。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.6（2026-12-06，敏感注入表述对齐 `memory-inject` v1 规则；无 schema 变更）。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -143,7 +143,7 @@ pinned：仅 active + authority='user'；归档 / 取代前必须先 unpin
 ### 4.3 敏感标记
 
 - `sensitivity`：`normal` / `sensitive`；由 `memory-extract` 建议，你可改。
-- `sensitive`：只本地；默认不进 eval；导出默认脱敏；不发给第三方；注入只在本地 / 已认证上下文。
+- `sensitive`：只本地；默认不进 eval；导出默认脱敏；不发给第三方；注入策略归 `memory-inject`（v1 模型供应商在外部，`sensitive` 一律不注入，含 pinned，见 [`memory-inject.md`](memory-inject.md) §2）。
 - 不确定时标 `sensitive`（安全默认）。
 - 审计表也在本地库；审计不通过开放接口返回，导出暂不包含审计。
 
@@ -392,6 +392,7 @@ procedure：「面试前先写三个项目故事并录音回听」→ kind=proce
 
 ## 11. 变更记录
 
+- 2026-12-06（v0.6）：敏感注入表述对齐。§4.3 不再重复注入策略，改为指向 `memory-inject.md` §2：v1 模型供应商在外部，`sensitive` 一律不注入（含 pinned）；与 `DOMAIN.md` 不变量 #8 一致。无 schema / 状态机变更。
 - 2026-11-23：memory-store 节对齐。决定：四类记忆；`memory_evidence` 多证据 + `observed_at`/`session_ref`；`origin` + confidence 规则；candidate 转正（你确认或 ≥2 次独立会话）；A 方案取代（不静默覆盖）；FTS5 检索，排序归 inject；`used_count` 为代理指标；导出 JSONL + Markdown。
 - 2026-11-25：加 `sensitivity`（normal/sensitive）。决定：敏感记忆只本地、默认不进 eval、导出默认脱敏；由 `memory-extract` 建议、用户可改；不确定按 sensitive。
 - 2026-11-30：M2-0 落地口径。决定：FTS5 `trigram` + 短查询 `LIKE` 回退（SQLite 3.50.4 实测）；带 `supersedes_id` 的候选不自动转正，必须 `supersede` 确认；`supersedes_id` 从列级 UNIQUE 改为 partial unique index（拒绝 / 归档的候选不占用槽位）；修正 §10 示例中 user_stated 直接 active / 3 个日期即 active 与状态机不一致；导出默认脱敏 content / excerpt / source_ref；归档被 live 取代候选挡住（避免候选死锁）；`confidence` 在状态变化时也重算；导出 Markdown 字段压成单行防换行注入。

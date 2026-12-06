@@ -3,7 +3,10 @@ import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { AuthConfigError, authConfigFromEnv, createAuthService, isLoopbackHost } from './auth.js';
 import { BackupRunner } from './backup.js';
+import { SqliteCoachGoalsRepository } from './coach-goals-store.js';
 import { openGatewayDatabase } from './db.js';
+import { ensureEvalSeedSets } from './eval-seed.js';
+import { SqliteEvalRepository } from './eval-store.js';
 import { createHarness, resolveDshHome } from './harness.js';
 import { createLogger, messageLogger } from './logger.js';
 import { MasteryCheckService } from './mastery-check.js';
@@ -53,6 +56,12 @@ const db = openGatewayDatabase(resolveDbPath());
 const sessions = new SqliteSessionRepository(db);
 const memory = new SqliteMemoryRepository(db);
 const mastery = new SqliteMasteryRepository(db);
+const coach = new SqliteCoachGoalsRepository(db);
+const evalRepo = new SqliteEvalRepository(db);
+const seeded = await ensureEvalSeedSets(evalRepo);
+if (seeded.created > 0) {
+  logger.info({ created: seeded.created }, 'eval seed sets created');
+}
 const extractModel = extractModelFromEnv(process.env);
 const extract =
   extractModel === null
@@ -99,6 +108,8 @@ const app = createApp({
   sessions,
   memory,
   mastery,
+  coach,
+  eval: evalRepo,
   ...(masteryCheck === undefined ? {} : { masteryCheck }),
   inject,
   ...(extract === undefined ? {} : { extract }),

@@ -1,7 +1,7 @@
 # coach-goals（目标与障碍）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；方法论见 [`../METHODS.md`](../METHODS.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.1（2026-11-24，已对齐）。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.2（2026-12-05）。schema v6 + store / RPC / CLI 已实现（`coach.*` + `marvis coach`）；断点提议委托 `mastery.create_breakpoint`，`obstacle_id` 只校验不落库；目标状态机与 active 上限已测试。
 
 ## 1. 边界
 
@@ -108,6 +108,25 @@ strategies (
 - 策略必须挂 `obstacle_id`；挂不上 = 无用功，拒绝。
 - 断点不另建表；`mastery.breakpoints.goal_id` 已挂。
 
+### 4.1 已实现（schema v6）
+
+- 迁移：`goals` / `obstacles` / `strategies` 三张表 + `goals_status_updated`、`obstacles_goal_status`、`strategies_goal_status`、`strategies_obstacle_status`、`obstacles_one_main` 索引。
+- goal 创建必填 `title` / `deadline` / `target_metric` / `verifiable_action`；status 默认 `draft`，可在创建时直接 `active`。
+- 状态机：
+
+| from | 允许到 |
+|---|---|
+| `draft` | `active` / `paused` / `abandoned` |
+| `active` | `paused` / `achieved` / `abandoned` |
+| `paused` | `active` / `achieved` / `abandoned` |
+| `achieved` / `abandoned` | 终态，不可再改 |
+
+- `obstacle_select_main` 在事务里先清旧 `is_main` 再设新；`week_start` 缺省为当前 UTC 周周一。
+- `strategy_add` 校验 obstacle 属于同一 goal 且未 `resolved` / `dropped`。
+- `breakpoint_propose` 校验 goal 非终态、obstacle 属于该 goal 且未 `resolved` / `dropped`，再调 `mastery.create_breakpoint`；v1 不把 `obstacle_id` 落到 `breakpoints`（M3 dispatch 需要时再加列）。
+- RPC：`coach.goal_create` / `coach.goal_update` / `coach.goal_list` / `coach.goal_get` / `coach.obstacle_add` / `coach.obstacle_select_main` / `coach.strategy_add` / `coach.breakpoint_propose` / `coach.summary`；CLI：`marvis coach ...`。
+- `coach.summary` 返回 goal + obstacles + strategies；mastery 可用时附带 `mastery.summary(goal_id)`。
+
 ## 5. 与其它模块的边界
 
 | 模块 | 关系 |
@@ -143,3 +162,4 @@ strategies (
 ## 8. 变更记录
 
 - 2026-11-24：coach-goals 对齐。决定：schema 校验 + 关键词触发改写；最多 3 个 active goal；全局一个主障碍；3 张表；断点=能力、策略=练法、派单=动作；不引入 impact/urgency 打分。
+- 2026-12-05（v0.2）：schema v6 + store / RPC / CLI 实现。决定：goal 创建即要求四个必填字段；状态机终态不可改；主障碍全局唯一且在事务内切换；`strategy_add` 强制同 goal；`breakpoint_propose` 委托 mastery，v1 不落 `obstacle_id`。

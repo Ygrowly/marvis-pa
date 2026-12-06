@@ -1,7 +1,7 @@
 # eval-harness / traces（评测与回流）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；架构见 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.1（2026-11-24，已对齐）。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.2（2026-12-05，M2-6 落地 schema v7 + 确定性 runner + A/B）。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -38,13 +38,19 @@
 - 产品指标不用 LLM judge；agent eval 的硬规则尽量用确定性检查，judge 只判质量。
 - 产品指标是「照镜子」，agent eval 是「考试」；周检看镜子，发版看考试。
 
-## 3. 三个 v1 agent eval
+## 3. v1 agent eval（4 个 set）
 
 | set | 测什么 | 关键 cases | 硬规则 | judge 判什么 |
 |---|---|---|---|---|
 | `goal_entry` | 目标录入 | 「学完 RAG」、缺 deadline/指标/可验证动作、4 个 active goal、无 identity/anti-vision、障碍写成「我太懒」、策略不挂障碍 | schema 拒绝 / 改写；字段不全不进 active；≤3 active；策略必须有 obstacle | 改写是否具体、可判定、不空洞 |
+| `memory_inject` | 记忆注入 | 强相关命中、弱相关丢弃、同 subject 限 2、pinned 契约、敏感排除、`chat` / `morning_plan` / `weekly_review` 预算截断、空库 | 敏感不注入；pinned 不受阈值；预算按场景；expected ids 命中 / forbidden ids 不出现 | 注入内容是否服务当前问题（M4） |
 | `dispatch` | 每日派单 | 6 件混合清单、low 容量、2 件 life、3 件 work、project 无 goal、issue 动作、carry 2、要事是 life、缺预写障碍 | ≤3 件；1 件要事；估时 + 预写障碍；goal/strategy/breakpoint/issue 至少一个；容量上限；work ≤2 / life ≤1；不自动 carry | 选的要事是否服务主障碍；砍留理由是否合理 |
 | `review_attribution` | 周检归因 | 「我表达不行」、「题太难/运气差」、无下一动作、4 个错、2 条行为改动、策略未满 7 天、重复 issue、卡住方案没写排除什么 | jy-10 三查；最多 3 个错；每周 1 条行为改动；未到期 `not_due`；复杂/重复转 diagnose；卡住 ≥5 方案 | 归因是否具体/短暂/可改；下一动作是否可执行 |
+
+- M2-6 已落 `goal_entry` 12 条 / `memory_inject` 13 条 seed（确定性硬规则；memory 原在 v1.x，按 `PLAN.md` M2 验收提前到 M2）；`dispatch` / `review_attribution` 留 M3。
+- `goal_entry` runner 每条 case 起全新内存库跑真实 `coach.*` RPC；`memory_inject` runner 用 fake store 跑真实 `injectMemories`。
+- A/B：同一组 `memory_inject` cases 分别用 `chat` / `morning_plan` 预算跑；ground truth 取所有 relevance ≥ 阈值、非敏感、非契约 pinned 的记忆，再按 subject 上限截断（超出的非契约 pinned 进 forbidden），避免用某个预算的 expected 去评另一个预算。契约 pinned（pinned + user authority + normal）走独立契约块，不占 subject 上限，不参与 expected 对照；敏感记忆始终 forbidden。非契约 pinned（如 agent authority）按普通记忆参与上限与阈值。
+- `eval.run` 不带 `scenario` 时按 case 的 `expected_ids` 评分；带 `scenario` 时使用与 A/B 相同的 budget-independent ground truth（契约 pinned 同样不占 subject 上限），用于衡量单个预算，不再沿用 case 原本的 expected。
 
 - 每组 seed 10–20 个 case（**假设，待验证**）；M4 扩到 30+。
 - 硬规则用代码断言；judge 只判「改写质量 / 选择理由 / 归因质量」，降低 judge 方差和成本。
@@ -68,7 +74,7 @@ v1 先做 5 组；每组定义口径，数字必须带样本量，没数据标 `
 | 错题 | `mistake_recurrence_rate` | `occurrence_count >= 2` 的 mistakes / mistakes 总数 |
 | 评测 | `judge_human_agreement` | 一致判定数 / 抽样数；必须带样本量 |
 
-- 记忆指标（candidate 通过率、注入命中率）v1.x；命中率要人工抽样，不用 `used_count` 冒充 ground truth。
+- 记忆注入命中率：M2 起用 `memory_inject` set 做确定性基线（offline，可重复）；生产命中率仍需人工抽样，不用 `used_count` 冒充 ground truth。4 周生产数据 NOT RUN。
 - 指标只做趋势和归因，不做 KPI 考核；避免「为了指标好看」改行为。
 
 ## 5. Eval set / run / judge
@@ -76,6 +82,7 @@ v1 先做 5 组；每组定义口径，数字必须带样本量，没数据标 `
 ### 5.1 Set
 
 - 版本化：`eval_sets(name, version)`；case 改动 → version + 1；旧 run 保留旧版本。
+- seed set 由 gateway 启动或 `eval.seed` RPC 触发时按内容维护（进程内串行）：`cases` + `rubric` 的 canonical JSON 不变则跳过；变化则自动创建下一版本，旧 run 仍 pin 旧版本。seed 名下的 set 由代码拥有，自定义 set 用其它 name。
 - 每个 case：`id`、`input`、`expected` / `rubric`、`tags`、`source_badcase_id`、`severity`。
 - rubric 固定维度；v1 沿用「准确性 / 完整性 / 可执行性」或按 set 自定义；版本化。
 - case 不追求多，追求覆盖硬规则和真实 badcase；seed 10–20/组。
@@ -215,7 +222,7 @@ badcases (
 
 **节奏**：设计现在；M2/M3 落 seed set + 手动 gate；M4 全量 gate。
 
-**v1.x 延后**：mastery judge eval；memory 命中率自动化；A/B 盲评；生产 trace 自动抽样；多 judge ensemble；badcase 自动归因；成本优化；月报。
+**v1.x 延后**：mastery judge eval；生产记忆命中率人工抽样；A/B 盲评（人工）；生产 trace 自动抽样；多 judge ensemble；badcase 自动归因；成本优化；月报。
 
 **待验证（假设）**：
 - 每组 10–20 个 seed case 是否够；
@@ -247,3 +254,6 @@ status：verified → closed。
 ## 12. 变更记录
 
 - 2026-11-24：eval 对齐。决定：产品 dashboard 与 agent eval 分开；v1 三个 agent eval（goal_entry / dispatch / review_attribution）；设计现在、M2/M3 seed、M4 全量；P0/P1 badcase 必须 regression + 变异自证；3 张表；judge 独立 + 人工校准。
+- 2026-12-05：M2-6 落地。schema v7（`eval_sets` / `eval_runs` / `badcases`）；`goal_entry` 12 条 + `memory_inject` 13 条 seed；确定性 runner（`coach.*` RPC / `injectMemories`）；`eval.ab` 比较 `chat` vs `morning_plan` 预算；`eval.*` RPC + `marvis eval` CLI；gateway 启动幂等 seed。记忆命中率 / A/B 由 v1.x 提前到 M2 的离线确定性基线；4 周生产数据与人工盲评仍 NOT RUN。judge / dispatch / review_attribution / badcase 写入与 regression gate 仍按 M3–M4。
+- 2026-12-06：seed 升版。`ensureEvalSeedSets` 改为内容判定（`cases` + `rubric` canonical JSON）：内容不变跳过，变化自动创建下一版本，旧 run 保留旧 `set_version`；避免改 seed 后旧库永远跑旧 case。补幂等 / 升版 / 旧版本保留单测。验证：`verify:full` PASS（67 files / 657 tests）。
+- 2026-12-05（M2-6 review 修复）：`eval.run --scenario` 不再沿用 case 原本的 expected，改用与 `eval.ab` 相同的 budget-independent ground truth；ground truth 计算 subject 上限时排除契约 pinned（pinned + user + normal；agent pinned 按普通记忆参与上限与阈值），避免把正确注入判错。补 scenario override、pinned+subject、agent pinned+subject 三条回归测试；契约判定抽到 `memory-inject.ts` 的 `isContractPinned`，评测与注入核心共用，并补四组合真值表单测。

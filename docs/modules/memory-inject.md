@@ -249,6 +249,8 @@ trace：result=injected, memory_ids=[...], tokens=180。
 
 ## 11. 变更记录
 
+- 2026-12-06：契约 pinned 判定抽成导出 `isContractPinned`（pinned + authority=user + sensitivity=normal），注入核心与 eval ground truth 共用，避免评测口径与实现漂移；补四组合真值表单测。验证：67 files / 653 tests，`verify:full` PASS。
+
 - 2026-12-05（v0.6）：M2-3b 旧块投影。gateway 按核心 surface 语义重放日志 `surfaceOp`（replace 按 surface 切片阴影，不按 seq 数字区间），读仍在 surface 的旧注入块，按当前 store 状态重写失效 / 变更行，不重新检索；替换块重新渲染并受 profile 条数 / token 预算；指令新增 `replacements[]`；插件先用核心 `user/message` + `surfaceOp replace` 改请求表面，再插入新块；追加 `plugin:marvis/memory-inject-replace` trace，注入 trace 补 `message_id`；替换失败保留旧块，回放不依赖插件。验证：注入目标集 9 files / 87 tests；`verify:full` PASS（54 files / 526 tests）。
 - 2026-12-05（v0.5）：usage 权重 v1 置 0（`used_count` 未接线，避免高频注入被反向惩罚）；排序有效权重合计 0.90，不重新归一化。可观测性：`result` 新增 `diversity_drop`（同 subject 裁剪）与 `prepare_failed`（gateway 准备失败兜底）；`budget_drop` 优先于 `diversity_drop`。验证：注入目标集 7 files / 64 tests，`verify:full` PASS（52 files / 500 tests）。
 - 2026-12-03（v0.4）：M2-3 实现。决定：gateway 算块 + per-session 指令文件；插件在第一步 `agent/pre-step` 注入（`source.kind='memory-inject'`），空块也写指令、读后即删、回合结束兜底删；sensitive v1 不注入（外部模型供应商）；`markRetrieved` 在块生成时执行并标为代理指标；v1 固定 chat / user:owner。独立 review 修复：追踪改用 `appendPluginRecord`（自定义 `Session.append` 事件会让恢复会话时的持久化校验拒绝整个日志）、wake-only 轮按 claim 的用户消息判断、注入准备失败写空指令覆盖。验证：注入核心 / 指令 / 插件 / 回合接线 / 抽取隔离单测（7 files / 62 tests），`verify:full` PASS（52 files / 498 tests）。

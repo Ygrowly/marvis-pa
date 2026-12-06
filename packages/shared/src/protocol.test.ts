@@ -33,6 +33,15 @@ describe('protocol helpers', () => {
     expect(rpcErrorKind(RPC_ERROR_CODES.memoryState)).toBe('memory_state');
     expect(rpcErrorKind(RPC_ERROR_CODES.memoryPermission)).toBe('memory_permission');
     expect(rpcErrorKind(RPC_ERROR_CODES.memoryRejected)).toBe('memory_rejected');
+    expect(rpcErrorKind(RPC_ERROR_CODES.masteryUnavailable)).toBe('mastery_unavailable');
+    expect(rpcErrorKind(RPC_ERROR_CODES.masteryNotFound)).toBe('mastery_not_found');
+    expect(rpcErrorKind(RPC_ERROR_CODES.masteryState)).toBe('mastery_state');
+    expect(rpcErrorKind(RPC_ERROR_CODES.coachUnavailable)).toBe('coach_unavailable');
+    expect(rpcErrorKind(RPC_ERROR_CODES.coachNotFound)).toBe('coach_not_found');
+    expect(rpcErrorKind(RPC_ERROR_CODES.coachState)).toBe('coach_state');
+    expect(rpcErrorKind(RPC_ERROR_CODES.evalUnavailable)).toBe('eval_unavailable');
+    expect(rpcErrorKind(RPC_ERROR_CODES.evalNotFound)).toBe('eval_not_found');
+    expect(rpcErrorKind(RPC_ERROR_CODES.evalState)).toBe('eval_state');
     expect(rpcErrorKind(RPC_ERROR_CODES.invalidParams)).toBe('invalid_params');
     expect(rpcErrorKind(9999)).toBe('unknown');
   });
