@@ -84,12 +84,13 @@ $env:DSH_HOME = $dshHome
 
 RPC 方法：
 
-- `session.list` → `{sessions:[...]}`
-- `session.archive` → `{archived:boolean}`
-- `session.resume` → `{session_id,resumed:true}`
-- `session.history` → `{session_id,messages,last_seq}`
+- `session.list` / `session.archive` / `session.resume` / `session.history` / `session.event` / `session.title`
 - `chat.send` → `{turn_id,session_id}`；同 `client_msg_id` 重试返回 `replayed:true`
 - `chat.cancel` → `{cancelled,reason?}`
+- `memory.list` / `memory.get` / `memory.search` / `memory.extract` / `memory.confirm` / `memory.reject` / `memory.update` / `memory.pin` / `memory.unpin` / `memory.supersede` / `memory.archive` / `memory.forget`
+- `coach.goal_create` / `goal_update` / `goal_list` / `goal_get` / `obstacle_add` / `obstacle_select_main` / `strategy_add` / `breakpoint_propose` / `summary`
+- `mastery.list` / `mastery.get` / `mastery.profile_list` / `profile_clone` / `profile_update` / `create_breakpoint` / `key_points` / `propose_key_points` / `confirm_key_points` / `questions` / `generate_questions` / `save_questions` / `attach_evidence` / `evidence` / `due` / `contest` / `summary` / `check`
+- `eval.seed` / `eval.set_list` / `eval.set_get` / `eval.run` / `eval.ab` / `eval.run_list`
 
 SSE 事件名（规范见 `docs/modules/gateway.md`）：`ready`、`resync`、`heartbeat`、`turn.start`、`step.start`、`step.end`、`message.done`、`tool.call`、`tool.result`、`session.title`、`budget.warning`、`budget.exceeded`、`error`、`turn.end`。
 
@@ -122,8 +123,8 @@ SSE 事件名（规范见 `docs/modules/gateway.md`）：`ready`、`resync`、`h
 
 ### 3.4 范围提醒
 
-- 当前实际范围（M1 进行中）：gateway / CLI / Web / 会话索引 / auth / SSE / 预算；记忆、coach、调度、eval 未实现。
-- 不要断言未实现的模块；不要把 `PLAN.md` 的目标当成现状。
+- 当前实际范围（M2 进行中）：gateway / CLI / Web / 会话索引 / auth / SSE / 预算；记忆 store–extract–inject、mastery、coach-goals、eval seed 已实现；coach dispatch / review / diagnose、proactive、eval 全量 gate 未实现。
+- 关键路径（记忆抽取 / 注入、掌握度状态机、coach 派单 / 复盘、调度器 tick、评测 runner）待主人过手；不要断言未实现的模块；不要把 `PLAN.md` 的目标当成现状。
 
 ## 4. 验证配方
 

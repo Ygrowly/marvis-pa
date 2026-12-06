@@ -1,6 +1,6 @@
 # TASK-2026-12-05 M2-5 coach-goals
 
-> 状态：AI 初稿完成（2026-12-05）；schema v6 + store + RPC + CLI + 测试；63 files / 625 tests、`verify:fast` PASS；独立 review / 主人逐行过手待做。
+> 状态：AI 初稿完成（2026-12-05）；schema v6 + store + RPC + CLI + 测试；63 files / 625 tests、`verify:fast` PASS；独立 review 4 条 Minor 已修复（commit 6d845a1）；主人逐行过手待做。
 
 ## 目标
 
@@ -86,6 +86,6 @@ marvis coach goal-update <goal> --status active --json
 ```
 
 NOT RUN / 待确认：
-- 独立 review：待做。
+- 独立 review：已完成（4 条 Minor，已修复并补终态 / 拒绝路径回归测试，commit 6d845a1）。
 - 主人逐行过手：待做（coach 目标状态机属关键路径，按 `AGENTS.md` 需过手）。
 

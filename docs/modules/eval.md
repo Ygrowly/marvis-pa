@@ -38,7 +38,7 @@
 - 产品指标不用 LLM judge；agent eval 的硬规则尽量用确定性检查，judge 只判质量。
 - 产品指标是「照镜子」，agent eval 是「考试」；周检看镜子，发版看考试。
 
-## 3. 三个 v1 agent eval
+## 3. v1 agent eval（4 个 set）
 
 | set | 测什么 | 关键 cases | 硬规则 | judge 判什么 |
 |---|---|---|---|---|

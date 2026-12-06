@@ -1,7 +1,7 @@
 # Marvis PA · 领域模型索引
 
 > 术语、模块边界、跨模块不变量的入口。整体链路见 [`OVERVIEW.md`](OVERVIEW.md)；每个模块的 schema / 状态机在 `modules/*.md`；架构见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，方法论见 [`METHODS.md`](METHODS.md)，里程碑见 [`PLAN.md`](PLAN.md)。
-> 状态：v0.18（2026-12-03，M2-3 注入：注入块来源标记 + sensitive 不外发；不变量 #13）。
+> 状态：v0.19（2026-12-06，M2-4/5/6 模块落地：mastery / coach-goals / eval-harness；跨模块不变量无新增）。
 
 ## 1. 模块索引
 
@@ -86,6 +86,7 @@
 
 ## 5. 变更记录
 
+- 2026-12-06（v0.19）：M2-4/5/6 模块落地（mastery / coach-goals / eval-harness）；跨模块不变量无新增，维持 #1–#13；模块 schema / 状态机见各自 `modules/*.md`。
 - 2026-12-03（v0.18）：M2-3 记忆注入。新增不变量 #13：注入块以 `source.kind='memory-inject'` 进日志，抽取 / 历史 / 标题 / 索引按 `kind !== 'user'` 排除；不变量 #8 补 v1 sensitive 不注入（外部模型供应商）。
 - 2026-11-24：按模块拆分。mastery → `modules/mastery.md`；memory-store → `modules/memory-store.md`；coach-goals → `modules/coach-goals.md`；coach-dispatch → `modules/coach-dispatch.md`；coach-review → `modules/coach-review.md`；coach-diagnose → `modules/coach-diagnose.md`；proactive → `modules/proactive.md`；DOMAIN.md 只保留索引 / 术语 / 不变量。
 - 2026-11-24：v1 通道改为 CLI + Web，飞书 / 微信 / 自有移动端延后（替代早前「飞书优先」假设；ARCHITECTURE / PLAN / README 已回改）。
