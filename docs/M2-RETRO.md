@@ -89,6 +89,14 @@ flowchart TD
 - D1：闭卷重述 G0 链路 + A 方案（旧 seq / 替换内容 / sourceEventSeqs）。
 - D3：G1–G5 摸底（资格 / 检索 / 排序 / 裁剪 / 格式）。
 
+## 2026-12-06 三处分歧决议
+
+- **0.35 阈值**：保留「相对本批最高分」语义。`memory-store.search` 的 FTS 分数按本批最高分归一化（最高分恒为 1.0），LIKE 回退恒为 0.5；常量由 `RELEVANCE_THRESHOLD` 改名 `INJECT_RELEVANCE_FLOOR`，避免被读成绝对相关性；补真实 store 单测固定「最高分恒为 1」。绝对阈值校准留 M4 有真实语料后做。
+- **跨 run 幂等**：延后 v1.x。M2 只保证同次调用去重 + 进程内串行；失败重跑 / 手动重跑仍可能产生精确重复，由用户 review 兜底。将来若做，按 `source_ref` + 同 kind + 归一化内容做精确去重，不承诺改写 / 改写义去重。
+- **usage 权重**：保持 0。`used_count` 没有写入方，启用只会惩罚高频注入；已有测试固定「不惩罚高频注入」，等 `[mem:id]` / 反馈信号接上再启用。
+- 证据：`pnpm verify:full` PASS（67 files / 658 tests）；目标测试 95 passed（memory-store / memory-inject / eval-runner）。
+- 2026-12-07 复核修正：① `memory-inject.md` §3 阈值条目统一为相对口径（原「0.35 约等于弱相关」与实现矛盾）；② 归一化单测改为按 raw BM25 重算期望比例，变异自证：实现改成「首位 1 / 其余 0.5」时测试失败（`[1, 0.5]` ≠ `[1, 0.5828]`）；③ `scripts/verify.ts` 加 preflight（`npm_execpath` 存在性 / PATH 上的 pnpm 可执行 / Node 主版本），环境漂移从 typecheck 的 `MODULE_NOT_FOUND` 变为可读报错，补 `scripts/verify-preflight.test.ts`（8 例）。证据：`verify:full` PASS（68 files / 666 tests；本机全局 pnpm shim 指向已删除的 `22.22.2-6`，验证经 workbuddy `22.23.4-6` corepack pnpm 运行）。
+
 ## 待验证 / 设计讨论
 
 - 注入决策权：v1 由 gateway 规则决定（可测试 / 可复现 / 单写者 / 无额外模型调用），模型只决定「用不用」；LLM 自主检索（memory-as-tool）是合法替代，代价是多一次模型调用、延迟/成本、不可复现，且模型看不到全量记忆目录。用户提出「注入应由 LLM 决策」（2026-12-03），待评估是否作为 v2 工具。若走 LLM 工具，`MemoryInjectService` 的检索 / 排序 / 预算 / 格式化仍可作为工具实现，消失的是每轮自动触发与指令文件；pinned 契约可能仍需自动注入（模型不调用工具时会丢契约），更可能是混合方案。结论（2026-12-03）：pinned 保留自动注入，因此指令文件 + 插件送达路径保留；LLM 工具只替换普通记忆的检索 / 选择。
@@ -106,5 +114,5 @@ flowchart TD
 ## 对外写作素材
 
 - 主张候选：记忆不是「抽了就注入」，中间有转正、证据、scope、预算四道闸。
-- 我的证据：store + extract + inject（含旧块投影）已实现，526 tests、`verify:full` PASS；注入目标集 9 files / 87 tests；真实模型抽取 / 注入 E2E NOT RUN，真实会话旧块替换 NOT RUN。
+- 我的证据：store + extract + inject（含旧块投影）已实现，68 files / 663 tests（2026-12-07）、`verify:full` PASS；注入目标集 9 files / 87 tests；真实模型抽取 / 注入 E2E NOT RUN，真实会话旧块替换 NOT RUN。
 - 读者问题：为什么 candidate 默认不注入，而不是先用了再说？

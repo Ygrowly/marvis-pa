@@ -11,12 +11,12 @@ import type {
 import { EvalValidationError } from './eval-store.js';
 import { SqliteMasteryRepository } from './mastery-store.js';
 import {
+  INJECT_RELEVANCE_FLOOR,
   type InjectSubject,
   injectMemories,
   isContractPinned,
   MAX_ITEMS_PER_SUBJECT,
   type MemoryInjectStore,
-  RELEVANCE_THRESHOLD,
 } from './memory-inject.js';
 import type {
   MemoryKind,
@@ -416,7 +416,7 @@ function budgetGroundTruth(input: MemoryInjectCaseInput): {
       (memory) =>
         !isSeedContractPinned(memory) &&
         (memory.sensitivity ?? 'normal') === 'normal' &&
-        memory.relevance >= RELEVANCE_THRESHOLD,
+        memory.relevance >= INJECT_RELEVANCE_FLOOR,
     )
     .sort((a, b) => b.relevance - a.relevance || a.id.localeCompare(b.id));
   const perSubject = new Map<string, number>();
@@ -439,7 +439,7 @@ function budgetGroundTruth(input: MemoryInjectCaseInput): {
     .filter(
       (memory) =>
         memory.sensitivity === 'sensitive' ||
-        (!isSeedContractPinned(memory) && memory.relevance < RELEVANCE_THRESHOLD),
+        (!isSeedContractPinned(memory) && memory.relevance < INJECT_RELEVANCE_FLOOR),
     )
     .map((memory) => memory.id);
   return { expected, forbidden: [...forbidden, ...overSubjectCap] };

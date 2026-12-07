@@ -41,8 +41,13 @@ export const SCENARIO_PROFILES: Record<MemoryInjectScenario, InjectProfile> = {
 export const DEFAULT_PROFILE: InjectProfile = { maxItems: 3, maxTokens: 300 };
 export const PINNED_PROFILE: InjectProfile = { maxItems: 20, maxTokens: 100 };
 
-/** Weak matches are dropped instead of filling the block. */
-export const RELEVANCE_THRESHOLD = 0.35;
+/**
+ * Floor applied to the store's 0–1 relevance score. The production store
+ * normalizes BM25 by the batch maximum, so this is a relative floor (the top
+ * hit is always 1.0), not an absolute relevance calibration. Eval seeds supply
+ * scores on the same 0–1 scale.
+ */
+export const INJECT_RELEVANCE_FLOOR = 0.35;
 export const MAX_SEARCH_CANDIDATES = 20;
 export const MAX_ITEMS_PER_SUBJECT = 2;
 
@@ -244,7 +249,7 @@ export async function injectMemories(
   const at = now();
   const scored = searchRows
     .filter((row) => row.memory.sensitivity === 'normal' && !pinnedIds.has(row.memory.id))
-    .filter((row) => row.score >= RELEVANCE_THRESHOLD)
+    .filter((row) => row.score >= INJECT_RELEVANCE_FLOOR)
     .map((row) => ({
       memory: row.memory,
       relevance: clamp01(row.score),

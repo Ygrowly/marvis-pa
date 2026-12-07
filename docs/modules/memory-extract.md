@@ -1,7 +1,7 @@
 # memory-extract（记忆抽取）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；存储 schema / 生命周期见 [`memory-store.md`](memory-store.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.7（2026-12-05，评审修正：`session_end` 从上次 completed run 之后续抽；模型成本写入 run；catch-up 按最大 `to_event_id` 续；文档澄清跨 run 幂等 / 防注入 / 触发边界）。v0.6（2026-12-02，M2-2 切片 3：`MemoryExtractService` + `memory.extract` RPC / CLI + `session.archive` 触发 + 启动补跑）。v0.5（2026-12-02，M2-2 切片 2：抽取核心初稿——同次调用去重、`action=create|merge|supersede`、`memory_extract_runs` 增 skipped 计数；transcript 只送 user 亲口消息 + assistant 文本；模型默认复用 chat 供应商）。v0.4（2026-12-02，M2-2 切片 1：`source_ref` 定为 `<session_id>:<seq>`；`memory_extract_runs` 落 schema v4）。v0.3（2026-12-01，转正分层对齐：`user_stated` 直接陈述可直接 active，`inferred` preference/procedure 仍只由用户确认；`source_ref` 必须指向 user 事件）。决定：会话结束 + 手动「记住这个」+ 启动补跑；四类都抽，`procedure` 从严；只写记忆 + `memory_evidence`；敏感内容入库但只本地、默认不进 eval、导出脱敏。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.8（2026-12-06，跨 run 幂等决议：延后 v1.x）。v0.7（2026-12-05，评审修正：`session_end` 从上次 completed run 之后续抽；模型成本写入 run；catch-up 按最大 `to_event_id` 续；文档澄清跨 run 幂等 / 防注入 / 触发边界）。v0.6（2026-12-02，M2-2 切片 3：`MemoryExtractService` + `memory.extract` RPC / CLI + `session.archive` 触发 + 启动补跑）。v0.5（2026-12-02，M2-2 切片 2：抽取核心初稿——同次调用去重、`action=create|merge|supersede`、`memory_extract_runs` 增 skipped 计数；transcript 只送 user 亲口消息 + assistant 文本；模型默认复用 chat 供应商）。v0.4（2026-12-02，M2-2 切片 1：`source_ref` 定为 `<session_id>:<seq>`；`memory_extract_runs` 落 schema v4）。v0.3（2026-12-01，转正分层对齐：`user_stated` 直接陈述可直接 active，`inferred` preference/procedure 仍只由用户确认；`source_ref` 必须指向 user 事件）。决定：会话结束 + 手动「记住这个」+ 启动补跑；四类都抽，`procedure` 从严；只写记忆 + `memory_evidence`；敏感内容入库但只本地、默认不进 eval、导出脱敏。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -191,7 +191,7 @@ INDEX memory_extract_runs (status, started_at DESC)
 - 启动补跑取每个 session 已完成 run 中 `to_event_id` 最大的那条（不是最近完成的；手动回填旧区间不应让补跑跳过新事件），从下一条事件继续。
 - 同一 session 的抽取在 gateway 进程内串行（per-session 队列）；`session_end` / `catch_up` 在拿到锁后重新计算续抽窗口，避免并发触发读到同一个 `fromSeq` 重复写。跨进程并发不在 v1 范围（gateway 单写者）。显式手动区间仍按调用方给定，不强制幂等。
 - `failed` 从同一 `from_event_id` 重试；`skipped` 不自动重试，除非用户手动。
-- 手动重跑同一区间：**不保证幂等**；模型返回 `create` 时可能新建重复记忆。同 scope 的已有记忆会进 prompt 供模型选择 `merge`，但不是代码级去重。
+- 手动重跑同一区间：**不保证幂等**；模型返回 `create` 时可能新建重复记忆。同 scope 的已有记忆会进 prompt 供模型选择 `merge`，但不是代码级去重。2026-12-06 决议：跨 run 幂等继续延后 v1.x；M2 只保证同次调用去重 + 进程内串行，重复由用户 review 兜底；要做时按 `source_ref` + 同 kind + 归一化内容做精确去重，不防改写。
 - run 表是投影 / 审计；事件日志是真相；DB 丢了可从事件日志重抽。
 - `from_event_id` / `to_event_id` 不可改；失败重试用新 run。`to_seq` 超过日志尾部时 clamp 到 `last_seq`，不记录不存在的区间。
 - `cost_usd` 未知写 `NULL`，不写 0。
@@ -250,6 +250,8 @@ INDEX memory_extract_runs (status, started_at DESC)
 ```
 
 ## 9. 变更记录
+
+- 2026-12-06：跨 run 幂等决议。维持 v1.x 延后：M2 只保证同次调用去重 + 进程内串行；失败重跑 / 手动重跑仍可能产生精确重复，由用户 review 兜底。将来若做，按 `source_ref` + 同 kind + 归一化内容做精确去重，不承诺改写 / 改写义去重。理由：M2 范围内更常见的是并发重复（已修），跨 run 去重需要新的 identity 语义，留给有真实 badcase 后做。
 
 - 2026-12-06：同 session 抽取串行化。`MemoryExtractService` 增加 per-session 进程内队列；`session_end` / `catch_up` 的续抽窗口在锁内计算，避免并发触发重复写候选；显式手动区间语义不变。回归测试用阻塞模型制造重叠触发，验证只产生 1 条 run / 1 条记忆 / 1 次模型调用（变异去掉锁时测试失败）。验证：`verify:full` PASS（67 files / 657 tests）。
 

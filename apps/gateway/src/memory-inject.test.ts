@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_PROFILE,
   estimateTokens,
+  INJECT_RELEVANCE_FLOOR,
   injectMemories,
   isContractPinned,
   type MemoryInjectStore,
   PINNED_PROFILE,
   profileForScenario,
-  RELEVANCE_THRESHOLD,
   SCENARIO_PROFILES,
   scoreMemory,
 } from './memory-inject.js';
@@ -184,8 +184,8 @@ describe('injectMemories', () => {
   it('drops candidates below the relevance threshold', async () => {
     const store = new FakeStore({
       search: [
-        hit(record({ id: 'mem_low' }), RELEVANCE_THRESHOLD - 0.01),
-        hit(record({ id: 'mem_edge', content: '边界记忆' }), RELEVANCE_THRESHOLD),
+        hit(record({ id: 'mem_low' }), INJECT_RELEVANCE_FLOOR - 0.01),
+        hit(record({ id: 'mem_edge', content: '边界记忆' }), INJECT_RELEVANCE_FLOOR),
       ],
     });
     const result = await injectMemories(deps(store), {

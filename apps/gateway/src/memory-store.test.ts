@@ -685,6 +685,35 @@ describe('search', () => {
     expect(short[0]?.score).toBe(0.5);
   });
 
+  it('normalizes FTS scores by the batch maximum, so the top hit is always 1', async () => {
+    await store.create(input({ kind: 'fact', content: '项目故事 项目故事 项目故事' }));
+    await store.create(input({ kind: 'fact', content: '项目故事 之外还有面试准备与录音回听' }));
+
+    const results = await store.search('项目故事');
+    expect(results.length).toBe(2);
+    expect(results[0]?.score).toBe(1);
+    expect(results.every((result) => result.score >= 0 && result.score <= 1)).toBe(true);
+
+    // Pin "divide by the batch maximum" rather than any rank-based scheme:
+    // recompute the exact expected scores from raw BM25 over the same match set.
+    const raw = (
+      db
+        .prepare(
+          'SELECT bm25(memories_fts) AS rank FROM memories_fts WHERE memories_fts MATCH ? ORDER BY rank ASC',
+        )
+        .all('"项目故事"') as unknown as Array<{ rank: number }>
+    ).map((row) => Math.max(0, -Number(row.rank)));
+    expect(raw.length).toBe(2);
+    const maxRaw = Math.max(...raw);
+    const expected = raw.map((value) => Math.round((value / maxRaw) * 10_000) / 10_000);
+    expect(results.map((result) => result.score)).toEqual(expected);
+    expect(expected[0]).toBe(1);
+    expect(expected[1]).toBeGreaterThan(0);
+    expect(expected[1]).toBeLessThan(1);
+    // Keep a ratio other than 0.5 so a rank-based [1, 0.5] scheme cannot pass.
+    expect(expected[1]).not.toBe(0.5);
+  });
+
   it('applies status, kind, subject, and sensitivity filters', async () => {
     const { goal } = await seed();
     const active = await store.search('目标', { status: 'active' });
