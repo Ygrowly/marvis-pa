@@ -134,7 +134,7 @@ SSE 事件名（规范见 `docs/modules/gateway.md`）：`ready`、`resync`、`h
 pnpm verify:full
 ```
 
-它跑：typecheck → lint → test → build → in-process smoke（health → chat.send → SSE turn.end → 同 client_msg_id 重放 → session.list）。不需要真实 provider。
+它跑：typecheck → lint → test → build → in-process smoke（health → chat.send → SSE turn.end → 同 client_msg_id 重放 → session.list）。不需要真实 provider。运行前先做 preflight：`npm_execpath` 指向的文件存在、PATH 上的 `pnpm` 可执行、Node 主版本满足 `package.json engines.node`；失败会直接打印原因，不进入步骤。
 
 ### 4.2 真实应用（需要 key）
 
@@ -203,6 +203,7 @@ Web 证据：截图（登录后 / 回复后 / 刷新后）+ Network 里 `/api/v1
 | Web 刷新丢历史 | JSONL 路径 / `DSH_HOME` | 确认 `data/dsh/sessions` 有文件；`session.history` 结果含 `messages` / `last_seq` |
 | `pnpm build` 后 Web 仍旧 | gateway 启动时缓存了 `index.html` | 重启 gateway |
 | 测试卡住 | dsh profile / provider | 单元测试不应依赖真实 provider；smoke 用 fake harness |
+| `Cannot find module ...corepack/dist/pnpm.js`（verify 第一步就失败） | 全局 pnpm shim 是否指向已删除的 Node 版本 | 用可用的 corepack pnpm 直接调用，或修 shim；preflight 会探测 PATH 上的 pnpm 并打印 stderr 错误行 |
 
 ## 6. 清理
 

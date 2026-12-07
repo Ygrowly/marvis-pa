@@ -7,6 +7,7 @@ export default defineConfig({
       'apps/**/*.test.{ts,tsx}',
       'packages/**/*.test.{ts,tsx}',
       'plugins/**/*.test.{ts,tsx}',
+      'scripts/**/*.test.ts',
     ],
     setupFiles: ['./apps/web/src/test-setup.ts'],
   },
