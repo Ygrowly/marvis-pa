@@ -1,7 +1,7 @@
 # memory-inject（记忆注入）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；存储与检索见 [`memory-store.md`](memory-store.md)；抽取见 [`memory-extract.md`](memory-extract.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.6（2026-12-05，M2-3b 旧块投影：gateway 读会话日志里的旧注入块，按当前 store 状态重算替换内容；插件用核心 `user/message` + `surfaceOp replace` 改请求表面，日志保留旧事件）。v0.5（2026-12-05，v1 关闭 usage 权重；补 `diversity_drop` / `prepare_failed` 结果）。v0.4（2026-12-03，M2-3 实现对齐：gateway 算块 + 指令文件 → `@marvis/memory-inject` 在第一步 `agent/pre-step` 注入；注入消息 `source.kind='memory-inject'`，抽取不再把它当用户证据；sensitive 不进模型上下文）。v0.3（2026-12-01，转正分层对齐：candidate 不静默注入，D 档候选可在高相关时以问句确认）。决定：按场景固定 token / 条数上限；只注入 `active`；排序用 FTS5 relevance + importance + recency + subject（usage v1 关闭）；记忆是数据不是指令。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.7（2026-12-06，阈值 / usage 决议：保留相对阈值、usage 保持 0）。v0.6（2026-12-05，M2-3b 旧块投影：gateway 读会话日志里的旧注入块，按当前 store 状态重算替换内容；插件用核心 `user/message` + `surfaceOp replace` 改请求表面，日志保留旧事件）。v0.5（2026-12-05，v1 关闭 usage 权重；补 `diversity_drop` / `prepare_failed` 结果）。v0.4（2026-12-03，M2-3 实现对齐：gateway 算块 + 指令文件 → `@marvis/memory-inject` 在第一步 `agent/pre-step` 注入；注入消息 `source.kind='memory-inject'`，抽取不再把它当用户证据；sensitive 不进模型上下文）。v0.3（2026-12-01，转正分层对齐：candidate 不静默注入，D 档候选可在高相关时以问句确认）。决定：按场景固定 token / 条数上限；只注入 `active`；排序用 FTS5 relevance + importance + recency + subject（usage v1 关闭）；记忆是数据不是指令。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -59,8 +59,8 @@ turn start
 - query = 当前用户消息 + active goal 标题 + 主障碍 + 当前 issue 标题 + 场景关键词。
 - `memory-store.search` 返回候选 + BM25 分数；v1 不做 LLM 重排。
 - 过滤：`status='active'`；`scope` 必须与当前会话一致；`subject_type/id` 匹配优先；`kind` 按场景可选。
-- **相关性阈值**：`relevance < 0.35` 的候选直接丢弃（初始假设；FTS 分数归一化到 0–1，0.35 约等于弱相关）。阈值可配置；宁可少注入，不用无关记忆占位。
-- 实现口径（2026-12-05 复核）：`memory-store.search` 按**本批最高分**归一化（最高分恒为 1.0），LIKE 兜底恒为 0.5；所以 0.35 目前是「相对本批最高分」的过滤，不是绝对相关性，单条弱匹配也会通过。阈值 / 归一化校准列入待验证。
+- **相关性阈值**：`relevance < 0.35` 的候选直接丢弃（初始假设；FTS 分数按本批最高分归一化到 0–1，0.35 是相对本批最高分的过滤，不是绝对相关性；见下条实现口径）。阈值可配置；宁可少注入，不用无关记忆占位。
+- 实现口径（2026-12-05 复核，2026-12-06 决议）：`memory-store.search` 按**本批最高分**归一化（最高分恒为 1.0），LIKE 兜底恒为 0.5；所以 0.35 是「相对本批最高分」的过滤，不是绝对相关性，单条弱匹配也会通过。v1 保留该语义，常量改名 `INJECT_RELEVANCE_FLOOR` 并补真实 store 单测固定行为；绝对阈值校准留到 M4 有真实语料后做。
 - 无候选 / 全部低于阈值 → `result='no_hit'`，注入空。
 - 取 top 20 进排序；最终注入 ≤ profile 上限。
 - FTS5 中文分词未定（M0 spike）→ 关键词 + subject 过滤兜底；不引向量。
@@ -77,7 +77,7 @@ score = 0.45 * relevance
 - `relevance`：FTS5 BM25 归一化 0–1。
 - `importance_norm = (importance - 1) / 9`。
 - `recency = 0.5 ^ (days / half_life)`；half-life：`preference` / `fact` / `procedure` 180 天，`event` 30 天（**假设，待验证**）。
-- `usage` 因子 v1 关闭（权重 0）：`used_count` 还没有写入方（未解析 `[mem:id]`），`(used_count + 1) / (retrieved_count + 2)` 只会奖励「从未注入」、惩罚高频注入；等真实使用信号接上后再把权重加回（原权重 0.10）。当前有效权重合计 0.90，分数不重新归一化。
+- `usage` 因子 v1 关闭（权重 0）：`used_count` 还没有写入方（未解析 `[mem:id]`），`(used_count + 1) / (retrieved_count + 2)` 只会奖励「从未注入」、惩罚高频注入；等真实使用信号接上后再把权重加回（原权重 0.10）。当前有效权重合计 0.90，分数不重新归一化。2026-12-06 决议：保持 0；已有测试固定「不惩罚高频注入」。
 - `subject_match`：记忆 subject 与当前 goal / issue / project 一致 → 1，否则 0。
 - 权重是初始假设，可配置；每次注入记录分数，周检看是否要调。
 - **先阈值后排序**：relevance < 0.35 不进入排序；pinned 契约单独处理，不参与这个公式。
@@ -221,7 +221,7 @@ score = 0.45 * relevance
 
 **待验证（假设）**：
 - 权重 0.45/0.25/0.15/0.05（usage 置 0）是否合理；
-- relevance 按本批最高分归一化后，0.35 是否还能过滤弱匹配；是否需要绝对分数 / 校准；
+- relevance 按本批最高分归一化后，0.35 的相对过滤是否够（v1 决议保留；绝对校准留 M4）；
 - half-life 180 / 30 天是否符合直觉；
 - 5 条 / 600 tokens（聊天）是否够 / 是否太多；
 - 中文 token 估算 `chars / 2` 是否保守；
@@ -248,6 +248,8 @@ trace：result=injected, memory_ids=[...], tokens=180。
 > 示例是目标行为；v1 未解析 `[mem:id]`，`used_count` 不累加，usage 权重为 0。
 
 ## 11. 变更记录
+
+- 2026-12-06：阈值 / usage 决议。阈值保留「相对本批最高分」语义，`RELEVANCE_THRESHOLD` 改名 `INJECT_RELEVANCE_FLOOR`（避免被读成绝对相关性），补真实 store 归一化单测（最高分恒为 1 + 按 raw BM25 重算归一化比例），并统一 §3 阈值条目的相对口径表述；usage 保持 0，等 `[mem:id]` / 反馈信号接上再启用。绝对阈值校准列入 M4。验证：目标测试 95 passed（memory-store / memory-inject / eval-runner）。
 
 - 2026-12-06：契约 pinned 判定抽成导出 `isContractPinned`（pinned + authority=user + sensitivity=normal），注入核心与 eval ground truth 共用，避免评测口径与实现漂移；补四组合真值表单测。验证：67 files / 653 tests，`verify:full` PASS。
 
