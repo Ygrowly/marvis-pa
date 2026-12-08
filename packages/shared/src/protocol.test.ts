@@ -42,6 +42,12 @@ describe('protocol helpers', () => {
     expect(rpcErrorKind(RPC_ERROR_CODES.evalUnavailable)).toBe('eval_unavailable');
     expect(rpcErrorKind(RPC_ERROR_CODES.evalNotFound)).toBe('eval_not_found');
     expect(rpcErrorKind(RPC_ERROR_CODES.evalState)).toBe('eval_state');
+    expect(rpcErrorKind(RPC_ERROR_CODES.proactiveUnavailable)).toBe('proactive_unavailable');
+    expect(rpcErrorKind(RPC_ERROR_CODES.proactiveNotFound)).toBe('proactive_not_found');
+    expect(rpcErrorKind(RPC_ERROR_CODES.proactiveState)).toBe('proactive_state');
+    expect(rpcErrorKind(RPC_ERROR_CODES.dispatchUnavailable)).toBe('dispatch_unavailable');
+    expect(rpcErrorKind(RPC_ERROR_CODES.dispatchNotFound)).toBe('dispatch_not_found');
+    expect(rpcErrorKind(RPC_ERROR_CODES.dispatchState)).toBe('dispatch_state');
     expect(rpcErrorKind(RPC_ERROR_CODES.invalidParams)).toBe('invalid_params');
     expect(rpcErrorKind(9999)).toBe('unknown');
   });

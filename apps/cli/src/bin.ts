@@ -20,7 +20,9 @@ import {
   resolveConfigPath,
   resolveEffectiveConfig,
 } from './config.js';
+import { dispatchUsage, parseDispatchArgs, runDispatch } from './dispatch.js';
 import { evalUsage, parseEvalArgs, runEval } from './eval.js';
+import { inboxUsage, parseInboxArgs, runInbox } from './inbox.js';
 import { masteryUsage, parseMasteryArgs, runMastery } from './mastery.js';
 import { memoryUsage, parseMemoryArgs, runMemory } from './memory.js';
 import { formatReplaySummary, replaySession } from './replay.js';
@@ -257,6 +259,22 @@ async function dispatch(
       }
       return runEval(client, command, io);
     }
+    case 'inbox': {
+      const command = parseInboxArgs(rest);
+      if (typeof command === 'string') {
+        io.err(command);
+        return 2;
+      }
+      return runInbox(client, command, io);
+    }
+    case 'dispatch': {
+      const command = parseDispatchArgs(rest);
+      if (typeof command === 'string') {
+        io.err(command);
+        return 2;
+      }
+      return runDispatch(client, command, io);
+    }
     case 'health': {
       if (rest.length > 0) {
         io.err('usage: marvis health');
@@ -433,6 +451,10 @@ function commandUsage(command: string): string {
       return coachUsage();
     case 'eval':
       return evalUsage();
+    case 'inbox':
+      return inboxUsage();
+    case 'dispatch':
+      return dispatchUsage();
     case 'login':
       return 'usage: marvis login';
     case 'logout':
@@ -466,6 +488,8 @@ commands:
   mastery <command>          manage breakpoints, evidence, and due checks
   coach <command>            manage goals, obstacles, and strategies
   eval <command>             run deterministic eval sets and A/B comparisons
+  inbox [command]            read and answer proactive messages
+  dispatch <command>         manage the task pool and daily dispatch plans
   health                     gateway health
   replay <session.jsonl>     summarize a dsh session log
   help                       show this help

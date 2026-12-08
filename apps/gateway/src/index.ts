@@ -5,6 +5,8 @@ import { AuthConfigError, authConfigFromEnv, createAuthService, isLoopbackHost }
 import { BackupRunner } from './backup.js';
 import { SqliteCoachGoalsRepository } from './coach-goals-store.js';
 import { openGatewayDatabase } from './db.js';
+import { EveningReviewProvider, MorningPlanProvider } from './dispatch-providers.js';
+import { SqliteDispatchRepository } from './dispatch-store.js';
 import { ensureEvalSeedSets } from './eval-seed.js';
 import { SqliteEvalRepository } from './eval-store.js';
 import { createHarness, resolveDshHome } from './harness.js';
@@ -17,6 +19,8 @@ import { SqliteExtractRunRepository } from './memory-extract-runs.js';
 import { MemoryExtractService } from './memory-extract-service.js';
 import { MemoryInjectService } from './memory-inject.js';
 import { SqliteMemoryRepository } from './memory-store.js';
+import { ProactiveScheduler } from './proactive-scheduler.js';
+import { SqliteProactiveRepository } from './proactive-store.js';
 import { indexTurnEvents, reconcileSessionIndex } from './session-index.js';
 import { resolveDataDir, resolveDbPath, SqliteSessionRepository } from './session-store.js';
 
@@ -91,6 +95,21 @@ if (masteryCheck === undefined) {
   logger.info({}, 'mastery model calls disabled: no provider key');
 }
 const inject = new MemoryInjectService({ memory, logger: messageLogger(logger) });
+const proactive = new SqliteProactiveRepository(db);
+const dispatch = new SqliteDispatchRepository(db);
+const seededAuthorizations = proactive.seedDefaultAuthorizations();
+if (seededAuthorizations > 0) {
+  logger.info({ created: seededAuthorizations }, 'proactive authorizations seeded');
+}
+const scheduler = new ProactiveScheduler({
+  store: proactive,
+  providers: {
+    morning_plan: new MorningPlanProvider(dispatch),
+    evening_review: new EveningReviewProvider(dispatch),
+  },
+  logger,
+  tickMs: proactiveTickMs(),
+});
 const indexed = await reconcileSessionIndex(sessions, resolveDshHome());
 if (indexed.scanned > 0 || indexed.archived > 0 || indexed.skipped > 0) {
   logger.info({ ...indexed }, 'session index reconciled');
@@ -110,6 +129,8 @@ const app = createApp({
   mastery,
   coach,
   eval: evalRepo,
+  proactive,
+  dispatch,
   ...(masteryCheck === undefined ? {} : { masteryCheck }),
   inject,
   ...(extract === undefined ? {} : { extract }),
@@ -121,6 +142,8 @@ const app = createApp({
 
 const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
   logger.info({ hostname, port: info.port }, 'marvis gateway listening');
+  // Only tick once the listener is up; a failed bind must not leave timers behind.
+  scheduler.start();
 });
 backup.start();
 
@@ -146,6 +169,7 @@ const shutdown = (signal: string) => {
   shuttingDown = true;
   logger.info({ signal }, 'shutting down');
   backup.stop();
+  scheduler.stop();
 
   server.close(async () => {
     await harness.close().catch(() => {});
@@ -156,4 +180,19 @@ const shutdown = (signal: string) => {
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => shutdown(signal));
+}
+
+const DEFAULT_PROACTIVE_TICK_MS = 30_000;
+
+function proactiveTickMs(): number {
+  const raw = process.env.MARVIS_PROACTIVE_TICK_MS?.trim();
+  if (raw === undefined || raw.length === 0) {
+    return DEFAULT_PROACTIVE_TICK_MS;
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1_000) {
+    logger.warn({ value: raw }, 'invalid MARVIS_PROACTIVE_TICK_MS; using default');
+    return DEFAULT_PROACTIVE_TICK_MS;
+  }
+  return value;
 }

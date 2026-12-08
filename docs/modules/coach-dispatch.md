@@ -254,7 +254,36 @@ agent 分类：
   → 2 未完成，用户说「明天继续」→ 新池子条目，carryover_count=1
 ```
 
-## 12. 变更记录
+## 12. 实现映射（M3-1，2026-12-08）
+
+> 代码：`apps/gateway/src/dispatch-store.ts` / `dispatch-rpc.ts` / `dispatch-providers.ts`；CLI `apps/cli/src/dispatch.ts`；schema v9。M3-1 走「确定性优先」，自然语言 dump 解析 / 模型分类 / 具体化留 M3-1b。
+
+| 文档项 | 实现 |
+|---|---|
+| `plan_generate` | 确定性选择：主障碍策略 > 其他策略 > issue > breakpoint > goal > work > life > learning（兴趣）；同分按 `created_at`、`id`；无候选返回 null（不建计划）；一天一个计划，重复生成 4068 |
+| 分类 | RPC / CLI 收显式 `category`，默认 `other`；`other` 不进计划 |
+| 容量 | low / normal / high = 60 / 120 / 180；`capacity_minutes` 精确覆盖；超容量跳过该条不硬塞；改容量不自动砍条目；只改档位时分钟数同步到新档默认 |
+| 要事 | 已选条目中第一条带 strategy / issue / breakpoint / goal；都没有取第一条；life 或无 goal 的 learning 自动写 `most_important_reason='无目标线条目，按优先级选出的要事'` |
+| 计划状态机 | draft → confirmed → closed；confirm 幂等；closed 后 confirm / update / close 拒绝；`plan_update` 只改容量 |
+| 三对照 | `plan_close` 必须覆盖全部条目，status / actual_minutes / obstacle_hit 合法；结果写回条目 |
+| carryover | 只允许 partial / missed；复制为新池子条目，`carryover_count+1`、`carryover_of=旧 id`；旧条目不变；count ≥2 返回 `flagged`；同一源条目重复调用被拒绝（副本已 dropped 除外），避免重试产生重复任务 |
+| 早内容方 | `morning_plan`：无计划 → 生成并立即 confirmed；已有 draft → 确认；closed → 无内容；无候选 → `[]` |
+| 晚内容方 | `evening_review`：confirmed 且 `plan_date ≤ today` 的每个计划一条，`dedupeSuffix=plan id`；按 `plan_date` 倒序（当天优先），避免旧逾期计划占掉共享 routine 名额 |
+| RPC / CLI | `dispatch.*`；4060 未挂载 / 4064 未知 id / 4068 状态冲突 / -32602 参数；`marvis dispatch ...`（日期 / 分钟数在 CLI 先验，用法错误退出 2） |
+| stats | 按 `plan_date ∈ [from,to]` 聚合；障碍命中率 = yes / (yes+partial+no)，无样本为 null |
+
+已知限制：
+
+- 早推送遇到已有 draft 时不重读主障碍重新提案（文档 §4 的「推送前重读」）；M3-1b 模型提案补。
+- 自然语言 dump 解析、模型分类、具体化改写不在 M3-1。
+- `work ≤2` / `life ≤1` 的紧急覆盖（note 写原因）未实现；M3-1 为严格上限。
+- stats 只给总量与障碍命中率，未算「近 7 天实际分钟中位数」校准值；范围内 draft 计划也计入（决策 12 的口径），用于复盘时需注意分母。
+- 晚间多条计划共享 routine 2/天频率上限；当天计划倒序优先，旧逾期计划超出名额时记 `skipped(frequency)`，不丢 occurrence。
+- dispatch 推送 payload 目前一律 `sensitivity='normal'`；条目若含健康 / 情绪 / 关系等敏感描述，不会自动走 L3 确认（M3-1b 模型分类补）。
+- 计划生成只读 coach-goals 的主障碍与策略 id；`issue_id` 只透传，不校验来源模块。
+
+## 13. 变更记录
 
 - 2026-11-24：coach-dispatch 对齐。决定：晚间 dump 进池子，池子与计划分离（`plan_id NULL`）；一天一个全局计划 ≤3 件 + 1 要事；分类 work/life/project/learning/other；project 必须挂 goal，work/life 可无 goal 但有每日上限，无 goal 的 learning 按兴趣限 1 件；容量三档 low/normal/high（60/120/180，假设）不要求精确分钟；晚上三对照；miss 不自动顺延，用户标注后重新进池，carry 2 次标记拆小/换策略。
 - 2026-11-24：增加 `issue_id`；计划条目链接规则改为 goal/strategy/breakpoint/issue 至少一个（work/life 维护例外）；carry 2 次可建 issue；与 coach-diagnose 对接。
+- 2026-12-08：M3-1 实现映射（schema v9 + store / RPC / CLI / 早晚内容方）；确定性选择与自动要事理由落表（§12）。独立 review 后修正：晚间计划倒序（当天优先）避免共享 routine 上限饿死当天三对照；`plan_update` 改档位同步默认分钟数；`item_list` 允许省略 params；provider summary 截断 500；carryover 增加重复调用保护；CLI 先验非法日期 / 分钟数。
