@@ -15,6 +15,8 @@ import { handleMemoryRpc } from './memory-rpc.js';
 import type { SqliteMemoryRepository } from './memory-store.js';
 import { handleProactiveRpc } from './proactive-rpc.js';
 import type { SqliteProactiveRepository } from './proactive-store.js';
+import { handleReviewRpc } from './review-rpc.js';
+import type { SqliteReviewRepository } from './review-store.js';
 import {
   DEFAULT_HISTORY_LIMIT,
   MAX_HISTORY_LIMIT,
@@ -75,6 +77,7 @@ export interface RpcDependencies {
   readonly eval?: SqliteEvalRepository;
   readonly proactive?: SqliteProactiveRepository;
   readonly dispatch?: SqliteDispatchRepository;
+  readonly reviews?: SqliteReviewRepository;
 }
 
 /**
@@ -204,6 +207,18 @@ export async function handleRpc(
     case 'dispatch.plan_overdue':
     case 'dispatch.stats':
       return handleDispatchRpc(body.method, id, body.params, dependencies.dispatch);
+    case 'review.prepare':
+    case 'review.get':
+    case 'review.send':
+    case 'review.update':
+    case 'review.close':
+    case 'review.skip':
+    case 'review.due':
+    case 'review.stats':
+    case 'review.mistake_add':
+    case 'review.mistake_list':
+    case 'review.mistake_update':
+      return handleReviewRpc(body.method, id, body.params, dependencies.reviews);
     default:
       return failure(id, RPC_ERROR_CODES.methodNotFound, 'Method not found');
   }

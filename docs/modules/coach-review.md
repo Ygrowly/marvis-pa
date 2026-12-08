@@ -1,7 +1,7 @@
 # coach-review（周检与复盘）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；方法论见 [`../METHODS.md`](../METHODS.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.1（2026-11-24，已对齐）。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.2（2026-12-08，M3-2 确定性核心实现）。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -33,7 +33,7 @@
 ## 2. 周检节奏与窗口
 
 - **窗口**：上周六 00:00 → 本周五 23:59（7 个完整天）；周六 09:00 发出。
-- **准备**：08:30 由 `proactive-scheduler` 触发 `review_prepare`，汇总 goals / mastery / dispatch / issues / mistakes。
+- **准备**：09:00 由 `proactive-scheduler` 一次触发 `review_prepare` 并发出（M3-2 实现简化；原设计的 08:30 prepare / 09:00 send 拆分延后）。
 - **发送**：09:00 发一条周检草案；不是 20 页报告，六段各 1–3 条。
 - **完成**：周六或周日完成均可；用户可改期（如「周日 10 点」）。
 - **提醒**：当天 20:00 未开始，提醒一次；再未开始就留在 `due()`，下一条消息提一次，不反复催。
@@ -147,7 +147,7 @@ days_since_start >= 7 且 dose_completed >= minimum_dose
 | `unknown` | 自己不知道而错的 |
 | `others_right` | 别人做对而我不知道的 |
 
-- 只收「原因 + 消灭动作」，不收情绪；同一原因不重复记，只更新消灭动作。
+- 只收「原因 + 消灭动作」，不收情绪；同一原因不重复记，只补空的消灭动作 / 分类，不覆盖已有值；要改已有字段走 `mistake_update`。
 - 原因追到细节再停：「没准备好」不算，「话术第 3 问分工口径没背」才算。
 - 每条有类别标签（对象 / 情境 / 目的），出场前翻对应类别。
 - `occurrence_count >= 3` → 提示「升级成专项规则」；v1 可由用户手动标 `upgraded` 并填 `upgraded_rule_ref`，自动升级 v1.x。
@@ -171,6 +171,7 @@ reviews (
   threshold_check_json TEXT,               -- 每条策略 not_due/valid/invalid
   next_main_obstacle_id TEXT,
   source_refs_json TEXT,                   -- dispatch / mastery / event id
+  skip_reason TEXT,                        -- 跳过原因（M3-2 补）
   sent_at TEXT,
   closed_at TEXT,
   created_at TEXT NOT NULL,
@@ -181,7 +182,8 @@ mistakes (
   id TEXT PRIMARY KEY,
   type TEXT NOT NULL,                      -- careless/others_wrong/unknown/others_right
   description TEXT NOT NULL,
-  cause TEXT,
+  cause TEXT NOT NULL,
+  cause_key TEXT NOT NULL,                 -- 归一化去重键（M3-2 补）
   elimination_action TEXT,
   category_label TEXT,
   first_seen TEXT NOT NULL,
@@ -196,13 +198,14 @@ mistakes (
 
 约束：
 - `week_end = week_start + 6 天`；`week_start` 是周六。
-- `errors_json` ≤3 条；每条 `attribution.specific/temporary/changeable` 全为 true，且有 `next_action`；否则 `review_close` 拒绝。
+- `errors_json` ≤3 条；每条 `attribution.specific/temporary/changeable` 全为 true，且有 `next_action`；否则 `review_close` 拒绝。M3-2 追加：`procrastination_cause` 必填（五因或 `other`）。
 - `solutions_json` 里 `status='proposed'` 的动作不能留到 close；行为改动（`strategy_change` / `obstacle_change`）最多 1 条，其余进 `backlog`。
-- `threshold_check_json` 覆盖所有 active strategy；未到期的记 `not_due`，不省略。
+- `threshold_check_json` 覆盖所有 active strategy；未到期的记 `not_due`，不省略。M3-2 中间态：日历门槛已到但尚未判定的记 `due`；判定可为 `valid` / `invalid` / `not_due`（剂量不足，`reason='dose_incomplete'`）。
 - `time_report_json.source` 为 `self_report` 或 `unavailable`；小时数 ≥0；`investment_days_90plus` 0–7。
-- `next_main_obstacle_id` 必须是已存在的 obstacle；没有 active goal 时可为空。
-- `mistakes.type` 枚举；同一原因更新 `occurrence_count` 和 `last_seen`，不新增重复行。
-- `occurrence_count >= 3` 是提示标记，不拒绝写入；`upgraded_rule_ref` 可空。
+- `next_main_obstacle_id` 必须是已存在的 obstacle；没有 active goal 时可为空。M3-2 只提议，不写 `obstacles.is_main`。
+- `mistakes.type` 枚举；同一原因更新 `occurrence_count` 和 `last_seen`，不新增重复行。去重键 `cause_key` = trim + 空白折叠 + lowercase，只在 `status='open'` 内匹配；跨 type 同 cause 也合并，`type` 取首次记录。去重命中只补空的 `elimination_action` / `category_label`，不覆盖已有值。
+- `occurrence_count >= 3` 是提示标记，不拒绝写入；`upgraded_rule_ref` 可空。M3-2 标记 `upgraded` 时必填 ref；状态更新按补丁生效后的记录校验（清空 ref / 消灭动作、重开已消灭行都要过同一组约束）。
+- `skip_reason` 必填于 `review_skip`；skipped 不写 `closed_at`。
 - `closed` 后记录不可改；纠正走下次 review 或一条 amendment 记录，不静默改历史。
 - `stats_json` / `goal_snapshot_json` 是当时快照，不随后续数据重算。
 
@@ -215,7 +218,7 @@ mistakes (
 | `coach-dispatch` | 读 plan stats / missed / obstacle_hit；不写派单 |
 | `coach-diagnose` | review 建 issue；深度根因 / AQAL 归 diagnose；review 不复制 |
 | `memory-store` / `memory-extract` | review 可产生 event/procedure 候选；写入归 extract；不直接写 active 记忆 |
-| `proactive-scheduler` | 周六 08:30 prepare、09:00 send；review 不自己定时 |
+| `proactive-scheduler` | 周六 09:00 一次 prepare + send（08:30 / 09:00 拆分延后）；review 不自己定时 |
 | `gateway` | 发送周检、收回答；review 不直接发消息 |
 | `eval-harness` | 读 review / mistakes / stats；算周检完成率、错题复发率；不写 review |
 
@@ -254,6 +257,30 @@ wins：周四把 PA 模块边界讲给同事听，发现 2 个漏洞（讲给别
 记录：下周主障碍保持「PA 模块边界」；其余策略不动；「权限问题」转 coach-diagnose。
 ```
 
-## 12. 变更记录
+## 12. 实现映射（M3-2）
+
+| 设计点 | 落点 | 说明 |
+|---|---|---|
+| 表 | `db.ts` v10 `reviews` / `mistakes` | `week_start` 唯一；status / type / count / 长度 CHECK；`skip_reason`、`cause_key` 为实现补列 |
+| 周窗口 | `review-store.ts` `defaultReviewWeekStart` / `reviewWeekEnd` | 默认 = `mostRecentSaturday(today - 7d)`，即最近一个完整周六→周五；显式 `week_start` 必须是周六 |
+| prepare | `SqliteReviewRepository.prepare` | 显式 `week_start` 必须是已完整结束的周六窗口；同一 week_start 幂等；快照：active goals + 主障碍 + active strategies、dispatch 周 stats、mastery 摘要、错题统计、阈值检查、plan / breakpoint source refs |
+| 状态机 | `prepare` / `send` / `update` / `close` / `skip` | draft → sent → in_progress → closed；skip 任意未收口状态；closed / skipped 不可再改；用户提前回答时保持 in_progress，首次推送补记 `sent_at` |
+| 阈值判效 | `buildThresholdCheck` / `applyThresholdJudgements` | <7 天或 start_date 缺失 → not_due；≥7 天 → due；用户判定 valid / invalid / not_due(dose_incomplete)；close 不允许残留 due |
+| 六步校验 | `assertCloseable` | 三查全 true、拖延原因与 next_action 必填、无 proposed、confirmed 行为改动 ≤1 |
+| 时间四格 | `normalizeTimeReport` | 默认 `unavailable`；自报四格必填、0–168h，90min 天数 0–7 |
+| 错题本 | `addMistake` / `updateMistake` / `listMistakes` | 规范化 cause 去重（仅 open；跨 type 合并，type 取首次记录）；count / last_seen 更新，空字段才补；≥3 返回 upgrade hint；按补丁生效后的状态校验 upgraded ref / eliminated 动作 / open cause 唯一 |
+| RPC | `review-rpc.ts` | `review.prepare/get/send/update/close/skip/due/stats` + `review.mistake_add/list/update`；4070 / 4074 / 4078；`review.get` 按 id 未命中返回 4074，按 week 未命中返回 `null` |
+| CLI | `apps/cli/src/review.ts` | `marvis review ...`；复杂 patch 用 `--file` / `--patch` JSON；week 必须是周六，usage 错误退出 2 |
+| 内容方 | `review-providers.ts` `WeeklyReviewProvider` | 周六 09:00 一次 prepare + send；摘要只含窗口 / 目标数 / 未消灭错题数 / 待判定策略数；closed / skipped 不推 |
+| stats / due | `SqliteReviewRepository.stats` / `due` | stats 按 week_start 过滤 review，错题为全局错题本口径；closed_rate 分母含 skipped / open；due 返回未收口 review 与 overdue 标记（周六 / 周日为按时，周一才 overdue） |
+
+实现边界：
+- v1 不自动写 `coach-goals`；`next_main_obstacle_id` 只是提议。步骤 1 的 `goal_route` 未落 DDL，目标本身有问题时走 `coach-goals`，review 只保留快照。
+- `route_to_diagnose` 只记录标记，issue 建单归 M3-3 `coach-diagnose`。
+- 模型叙事 / 自动归因改写 / 自动错题升级留 M3-2b。
+
+## 13. 变更记录
 
 - 2026-11-24：coach-review 对齐。决定：周六 09:00 发出（窗口上周六→本周五）；六步；jy-10/15/16/18；时间四格自报；review 可改 obstacle 状态/主障碍、提议策略改动，不改 goal 定义；错题本 v1 记录+次数+消灭动作，自动升级 v1.x；最多 3 个错；每周只允许 1 条行为改动。
+- 2026-12-08：M3-2 确定性核心实现（schema v10 + store + RPC + CLI + `weekly_review` 内容方）。补列 `reviews.skip_reason`、`mistakes.cause_key`；阈值检查增加中间态 `due`；close 追加拖延原因必填、skipped 不写 closed_at；内容方摘要只给计数。实现映射见 §12；模型叙事与自动归因留 M3-2b。
+- 2026-12-08：M3-2 独立 review 修复。错题去重明确为 cause 身份（跨 type 合并，type 取首次记录），去重命中只补空字段不覆盖；`mistake_update` 按生效状态校验（不可清空 eliminated 动作 / upgraded ref，重开时检查 open cause 唯一）；`next_main_obstacle_id` 非字符串 → -32602；`review.get` 按 id 未命中 → 4074、按 week 未命中仍返回 null；overdue 改为周一才开始；§2 prepare 时间改为实现口径 09:00 一次 prepare+send。

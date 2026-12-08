@@ -46,7 +46,7 @@
 |---|---|---|---|---|---|
 | `morning_plan` | 每天 08:30；08:00 prepare | routine | `coach-dispatch` | normal | 是 |
 | `evening_review` | 每天 21:30 | routine | `coach-dispatch` | normal | 是 |
-| `weekly_review` | 周六 09:00；08:30 prepare | weekly | `coach-review` | high | 是 |
+| `weekly_review` | 周六 09:00（M3-2 一次 prepare+send；08:30 prepare 延后） | weekly | `coach-review` | high | 是 |
 | `issue_followup` | `follow_up_at` 当天 20:00 | exception | `coach-diagnose` | high | 是 |
 | `mastery_due` | 到期日 20:00 | exception | `mastery` | normal | 是 |
 | `memory_candidate` | 周日 20:00 | weekly | `memory-extract` | low | v1.x |
@@ -55,7 +55,7 @@
 - 触发器只调用内容方的 `prepare` / `due`，生成 payload 后入队；调度器不写内容。
 - 实现（M3-0）：scheduler 在 occurrence 时间（08:30 / 09:00 / 20:00 / 21:30）一次调用 `prepare` 并立即入队；上表的「08:00 / 08:30 prepare、08:30 / 09:00 send」提前量留待 M3-1 内容方需要时再拆。
 - `dedupe_key` = `trigger:date` 或 `trigger:object_id:date`；同一 key 不重复排队。
-- 周检的 08:30 prepare、09:00 send 与 `coach-review` 文档一致。
+- 周检的 09:00 一次 prepare + send 与 `coach-review` 文档一致；08:30 / 09:00 拆分延后。
 
 ## 4. 时间策略
 
@@ -163,7 +163,7 @@ push_log (
 | 模块 | 关系 |
 |---|---|
 | `coach-dispatch` | 提供早计划 / 晚三对照 payload；scheduler 触发；不写 plan |
-| `coach-review` | 提供周检 payload；08:30 prepare、09:00 入队；不写 review |
+| `coach-review` | 提供周检 payload；09:00 一次 prepare + send；不写 review |
 | `mastery` | 提供 `due()` 列表；scheduler 触发；不写 evidence |
 | `coach-diagnose` | 提供 issue 跟进 payload；scheduler 触发；不写 issue |
 | `gateway / cli / web` | 执行投递 / 已读 / 回答；scheduler 只入队 |
@@ -198,8 +198,7 @@ push_log (
 23:00–07:30 免打扰，不主动投递
 
 周六：
-08:30  review.prepare
-09:00  weekly_review 入队
+09:00  review.prepare + weekly_review 入队
 20:00  未读 → 1 次提醒（仍属 weekly_review）
 周日 09:00 推送过期 → push_log: skipped(stale)；review 仍在 Web inbox / due，不静默消失
 ```
@@ -209,3 +208,4 @@ push_log (
 - 2026-11-24：proactive 对齐。决定：v1 通道 CLI + Web；5 个触发；早 08:30 / 晚 21:30 / 周检周六 09:00；免打扰 23:00–07:30；2 routine + 1 exception；常驻授权 + 敏感内容 L3；push_log + 时机 badcase；2 张表。通道决策替代早前「飞书优先」，ARCHITECTURE / PLAN / README 已回改（2026-11-25）。
 - 2026-12-08：M3-0 核心实现（schema v8 + scheduler + RPC + CLI）。语义补记：`skip_reason` 增加 `frequency`；pause 不写 `skipped(paused)`，改为 inbox 隐藏、恢复后保留未过期消息，`paused_until` 到期自动恢复 active；30 分钟合并延后至 M3-1；授权窗口 / 星期由 `pickChannel` 执行。实现映射见 §7.1。独立 review 后修正：删除 `include_sensitive` 绕过（confirm 是唯一放行路径，未确认敏感行拒绝 read/answer/badcase）；频率上限改为逐 payload 扣减；payload 截断 + 逐条隔离；prepare 返回后复核 stale。
 - 2026-12-08：M3-1 接入前两个内容方（`morning_plan` / `evening_review`，代码 `dispatch-providers.ts`）。早内容方生成并自动 confirmed 当日草案；晚内容方推送 confirmed 且 `plan_date ≤ today` 的未收口计划，每条计划一条 payload、suffix 用 plan id。routines 仍共享 2/天上限，超出记 `skipped(frequency)`。
+- 2026-12-08：M3-2 接入 `weekly_review` 内容方（`review-providers.ts`）。周六 09:00 一次 prepare + send（08:30 / 09:00 拆分仍延后）；摘要只含窗口、目标数、未消灭错题数、待判定策略数；closed / skipped 返回空，不推送。weekly 独立计数，不受 routine 2/天上限影响。

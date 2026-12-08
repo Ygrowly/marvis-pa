@@ -139,6 +139,54 @@ describe('run', () => {
     );
   });
 
+  it('dispatches weekly review commands through the gateway', async () => {
+    const { io, out } = collect();
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { id?: string; method: string };
+      expect(body.method).toBe('review.prepare');
+      return json({
+        jsonrpc: '2.0',
+        id: body.id ?? 'id',
+        result: {
+          review: {
+            id: 'review-1',
+            week_start: '2026-12-05',
+            week_end: '2026-12-11',
+            status: 'draft',
+            goal_snapshot: { goals: [] },
+            stats: {
+              dispatch: { plans: 0, items: { done: 0, partial: 0, missed: 0 } },
+              mistakes: { open: 0 },
+            },
+            threshold_check: { checks: [] },
+            errors: [],
+            solutions: [],
+            skip_reason: null,
+            closed_at: null,
+          },
+        },
+      });
+    };
+    await expect(
+      run(['review', 'prepare', '--week', '2026-12-05'], {
+        ...io,
+        env: { MARVIS_CONFIG: tempConfig() },
+        fetchImpl,
+      }),
+    ).resolves.toBe(0);
+    expect(out.join('\n')).toContain('review 2026-12-05..2026-12-11 draft');
+  });
+
+  it('returns review usage errors before touching the gateway', async () => {
+    const env = { MARVIS_CONFIG: tempConfig() };
+    const { io } = collect();
+    await expect(run(['review', 'get'], { ...io, env })).resolves.toBe(2);
+    await expect(run(['review', 'update', 'review-1'], { ...io, env })).resolves.toBe(2);
+    await expect(
+      run(['review', 'mistake-add', '--type', 'careless'], { ...io, env }),
+    ).resolves.toBe(2);
+  });
+
   it('logs in to a local gateway without a token', async () => {
     const configPath = tempConfig();
     const { io, out } = collect();
