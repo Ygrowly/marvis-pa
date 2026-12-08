@@ -1,7 +1,7 @@
 # coach-diagnose（问题诊疗）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；方法论见 [`../METHODS.md`](../METHODS.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.1（2026-11-24，已对齐）。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.2（2026-12-08，确定性核心已实现；模型叙事 / 自动诊断留 M3-3b）。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -22,16 +22,16 @@
 - 记忆提取（`memory-extract`）；
 - 调度与推送（`proactive-scheduler`；v1 投递走 gateway / CLI / Web，IM v1.x）。
 
-**接口**：
-- `issue_create(title, source_type, source_ref, evidence_refs)`；
-- `issue_get` / `issue_list` / `due`；
-- `issue_diagnose(issue_id)`：快速分诊 + 需要的深度诊断；
-- `issue_add_solutions(issue_id, solutions[])`；
-- `issue_select_solution(issue_id, solution_id)`；
-- `issue_schedule(issue_id, solution_id, follow_up_at)`：经 dispatch 生成动作；
-- `issue_follow_up(issue_id, outcome, note, evidence_ref)`；
-- `issue_close(issue_id, outcome, note)`；
-- `stats(range)`。
+**接口**（JSON-RPC `issue.*`）：
+- `issue.create(title, source_type, source_ref, evidence_refs[])`；
+- `issue.get(id)` / `issue.list(status?, source_type?, limit?)` / `issue.due(date?)`；
+- `issue.diagnose(id, patch)`：快速分诊 + 需要的深度诊断；
+- `issue.add_solutions(id, solutions[])`；
+- `issue.select_solution(id, solution_id, success_condition, follow_up_at, dose)`；
+- `issue.schedule(id, estimated_minutes, prewritten_obstacle, description?, category?)`：经 `dispatch.addItem` 生成动作；
+- `issue.follow_up(id, outcome, note, evidence_refs[]?, follow_up_at?)`；
+- `issue.close(id, outcome, note, evidence_refs[]?)`；
+- `issue.stats(from, to)`。
 
 ## 2. Issue 的来源与去重
 
@@ -123,7 +123,7 @@ AQAL 四象限，每格至少问一句：
 - 默认剂量：7 天 + 至少 3 次尝试（**假设，待验证**）；一次性问题可缩短。
 - `follow_up_at` 必填；`dose` 必填；`ruled_out_if_fail` 必填。
 - 经 `coach-dispatch` 生成动作：`dispatch_items.issue_id` 指向本 issue；占用当天 ≤3 的一个名额，不绕过上限。
-- 每天最多 1 条 issue 动作；不要把 7 天的量一次性塞进今天。
+- 每天最多 1 条 issue 动作；不要把 7 天的量一次性塞进今天（由 dispatch 计划生成按 `issue_id` 去重落地；池子可保留多条候选）。
 - 实验期间只记录，不中途改判（jy-18）；除非出现安全问题 / 明显不可行。
 
 ### 4.6 跟进与判决
@@ -169,67 +169,76 @@ AQAL 四象限，每格至少问一句：
 - dispatch 只记录完成 / 实际分钟 / 障碍；issue 的跟进读这些字段，不反向写 dispatch。
 - 一个 issue 的实验可以跨多天；每天最多 1 条，`carryover_count` 照常生效。
 
-## 7. 数据模型（2 张表）
+## 7. 数据模型（schema v11，2 张表）
 
 ```sql
 issues (
   id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,                    -- 一行可观察题面
-  source_type TEXT NOT NULL,              -- review/dispatch/user/mastery
-  source_ref TEXT,
-  evidence_refs_json TEXT,                -- 多个来源
-  status TEXT NOT NULL DEFAULT 'open',    -- open/diagnosing/experimenting/resolved/escalated/dropped
-  occurrence_count INTEGER NOT NULL DEFAULT 1,
-  is_complex INTEGER NOT NULL DEFAULT 0,  -- 重复/复杂 → AQAL
-  is_stuck INTEGER NOT NULL DEFAULT 0,    -- 卡住 → ≥5 方案
-  diagnosis_json TEXT,                    -- jy-10/15/AQAL/fear/leverage
-  root_causes_json TEXT,                  -- 四象限 + 主矛盾
-  success_condition TEXT,                 -- 实验前定死
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 300),
+  title_key TEXT NOT NULL CHECK (length(title_key) BETWEEN 1 AND 300),
+  source_type TEXT NOT NULL CHECK (source_type IN ('review','dispatch','user','mastery')),
+  source_ref TEXT NOT NULL CHECK (length(source_ref) BETWEEN 1 AND 500),
+  evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'open'
+    CHECK (status IN ('open','diagnosing','experimenting','resolved','escalated','dropped')),
+  occurrence_count INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_count >= 1),
+  is_complex INTEGER NOT NULL DEFAULT 0 CHECK (is_complex IN (0,1)),
+  is_stuck INTEGER NOT NULL DEFAULT 0 CHECK (is_stuck IN (0,1)),
+  diagnosis_json TEXT,
+  root_causes_json TEXT,
+  success_condition TEXT
+    CHECK (success_condition IS NULL OR length(success_condition) BETWEEN 1 AND 500),
   current_solution_id TEXT,
-  follow_ups_json TEXT,                   -- append-only：at/solution/outcome/note/evidence
+  follow_ups_json TEXT NOT NULL DEFAULT '[]',
   first_seen TEXT NOT NULL,
   last_seen TEXT NOT NULL,
-  follow_up_at TEXT,
+  follow_up_at TEXT CHECK (follow_up_at IS NULL OR length(follow_up_at) = 10),
   resolved_at TEXT,
-  resolution_note TEXT,
+  resolution_note TEXT
+    CHECK (resolution_note IS NULL OR length(resolution_note) BETWEEN 1 AND 1000),
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  CHECK (status <> 'experimenting'
+    OR (success_condition IS NOT NULL AND current_solution_id IS NOT NULL AND follow_up_at IS NOT NULL)),
+  CHECK (status <> 'resolved' OR (resolved_at IS NOT NULL AND resolution_note IS NOT NULL)),
+  CHECK (status NOT IN ('escalated','dropped') OR resolution_note IS NOT NULL)
 )
 
 issue_solutions (
   id TEXT PRIMARY KEY,
-  issue_id TEXT NOT NULL,
-  description TEXT NOT NULL,
-  first_step TEXT,
-  expected_effect TEXT,
-  cost TEXT,
-  success_signal TEXT,
-  ruled_out_if_fail TEXT,
-  source_ref TEXT,                        -- METHODS / 卡片 / 书
-  status TEXT NOT NULL DEFAULT 'proposed',-- proposed/trying/worked/ruled_out/abandoned
-  dose TEXT,
-  follow_up_at TEXT,
-  result_note TEXT,
+  issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+  description TEXT NOT NULL CHECK (length(description) BETWEEN 1 AND 500),
+  first_step TEXT NOT NULL CHECK (length(first_step) BETWEEN 1 AND 500),
+  expected_effect TEXT NOT NULL CHECK (length(expected_effect) BETWEEN 1 AND 500),
+  cost TEXT NOT NULL CHECK (length(cost) BETWEEN 1 AND 500),
+  success_signal TEXT NOT NULL CHECK (length(success_signal) BETWEEN 1 AND 500),
+  ruled_out_if_fail TEXT NOT NULL CHECK (length(ruled_out_if_fail) BETWEEN 1 AND 500),
+  source_ref TEXT CHECK (source_ref IS NULL OR length(source_ref) <= 500),
+  status TEXT NOT NULL DEFAULT 'proposed'
+    CHECK (status IN ('proposed','trying','worked','ruled_out','abandoned')),
+  dose TEXT CHECK (dose IS NULL OR length(dose) <= 200),
+  follow_up_at TEXT CHECK (follow_up_at IS NULL OR length(follow_up_at) = 10),
+  result_note TEXT CHECK (result_note IS NULL OR length(result_note) BETWEEN 1 AND 1000),
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  CHECK (status <> 'trying' OR (dose IS NOT NULL AND follow_up_at IS NOT NULL)),
+  CHECK (status NOT IN ('worked','ruled_out') OR result_note IS NOT NULL)
 )
 ```
 
-约束：
-- `source_type` / `status` / `solution.status` 枚举；`source_ref` 必填。
-- `open → diagnosing → experimenting`；`resolved/escalated/dropped` 终态。
-- `experimenting` 必须有 `success_condition` + `current_solution_id` + `follow_up_at`；当前方案必须是 `trying`。
-- `is_complex=1` → `root_causes_json` 必须覆盖 AQAL 四格，否则拒绝进入 `experimenting`。
-- `is_stuck=1` → 方案池 ≥5 条才允许 `issue_select_solution`；`is_stuck=0`（含复杂未卡住）1–3 条。
-- `trying` 方案必须有 `dose` + `follow_up_at` + `ruled_out_if_fail`。
-- `worked` / `ruled_out` 必须有 `result_note`；`ruled_out` 的 note 必须写「排除了什么」。
-- `follow_ups_json` 里 `continue` 最多 1 次；超过拒绝，要求换方案 / escalate / drop。
-- `resolved` 必须有 `success_condition` + `resolved_at` + `resolution_note` + 至少一条证据。
-- `occurrence_count >= 2` → 应用层自动 `is_complex=1`，不可关闭。
-- `is_stuck` 由应用层/用户设置；已 ruled_out ≥1 且仍 open 可提示，≥2 时下轮前必须设置或明确 drop/escalate。
-- `title` 不能是纯 trait；应用层校验 + 改写提示。
-- `survival_days` 查询计算，不存储。
+索引：
+- `issues_active_title`：`UNIQUE(title_key) WHERE status IN ('open','diagnosing','experimenting')`；
+- `issues_status_follow_up (status, follow_up_at)`；`issues_source_created (source_type, created_at DESC)`；
+- `issue_solutions_issue_status (issue_id, status)`；`issue_solutions_one_trying`：`UNIQUE(issue_id) WHERE status = 'trying'`。
+
+约束（应用层补 SQL 不表达的）：
+- `title_key = trim + collapse whitespace + lowercase`；活动 issue 同 key 命中则 `occurrence_count + 1`、合并 evidence；`occurrence_count >= 2` 置 `is_complex=1` 且不可关闭；终态不参与去重。
+- `experimenting` 当前方案必须 `trying`；`resolved` 必须有 `success_condition` + 本次跟进 / 关闭新给的 evidence（创建时的旧 evidence 不算判效）；`escalated` / `dropped` 必须写 note。
+- `issue.schedule` 的 `estimated_minutes` 限 1–1440；`issue.schedule` 只在 `experimenting` 且当前方案 `trying` 时可用。
+- `is_stuck=1` → 方案池 ≥5 条才允许 `issue_select_solution`；`is_stuck=0`（含复杂未卡住）1–3 条；方案总数 ≤20。
+- `continue` 最多 1 次；`next_solution` 把旧方案标 `ruled_out` 并写 `result_note`；累计 `ruled_out >= 2` 自动 `is_stuck=1`。
 - `follow_ups_json` append-only；关闭后不静默改历史。
+- `survival_days` 查询计算，不存储。
 
 ## 8. 与其它模块的边界
 
@@ -285,3 +294,5 @@ AQAL：
 ## 11. 变更记录
 
 - 2026-11-24：coach-diagnose 对齐。决定：四类来源都收；复杂/重复才跑 AQAL；卡住才强制 ≥5 方案；简单 issue 1–3 条；7 天 + 3 次尝试；`continue` 只一次；`issue_id` 进派单；诊断不建 goal、不写 mastery、不做周检。
+- 2026-12-08：schema v11 实现确定性核心。新增 `title_key` 规范化去重 + 活动唯一索引；`experimenting` / `resolved` / 终态 CHECK；`issue_solutions` 六字段 NOT NULL、`trying` 剂量 + 跟进 CHECK、单 `trying` 唯一索引；`issue.*` RPC + `marvis issue` CLI；`issue.schedule` 复用 `dispatch.addItem`，不改 dispatch 表。模型叙事 / 自动诊断 / 自动建单留 M3-3b。
+- 2026-12-08：独立 review 后修正。`resolved` 必须本次新给 evidence（旧 evidence 不能代替判效）；`issue.schedule` 估时上限 1440；`root_causes` 逐项校验对象与 `actionable` 布尔；stats 按本地日期过滤与计龄；dispatch 计划生成对同一 `issue_id` 每天最多 1 条。

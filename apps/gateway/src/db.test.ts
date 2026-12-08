@@ -407,4 +407,84 @@ describe('openGatewayDatabase', () => {
     ).toThrow();
     db.close();
   });
+
+  it('adds the issue tables when upgrading from version 10', () => {
+    const file = tempDatabasePath();
+    let db = openGatewayDatabase(file);
+    db.prepare(
+      `INSERT INTO reviews (id, week_start, week_end, status, created_at, updated_at)
+       VALUES ('review-v10', '2026-12-05', '2026-12-11', 'draft', 't', 't')`,
+    ).run();
+    db.exec(`
+      DROP TABLE issue_solutions;
+      DROP TABLE issues;
+      PRAGMA user_version = 10;
+    `);
+    db.close();
+
+    db = openGatewayDatabase(file);
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(GATEWAY_SCHEMA_VERSION);
+    expect(tableNames(db)).toEqual(expect.arrayContaining(['issues', 'issue_solutions']));
+    // v10 review data survives the v11 migration.
+    expect(db.prepare("SELECT id FROM reviews WHERE id = 'review-v10'").get()).toEqual({
+      id: 'review-v10',
+    });
+
+    const insertIssue = db.prepare(`
+      INSERT INTO issues
+        (id, title, title_key, source_type, source_ref, status, occurrence_count,
+         is_complex, is_stuck, first_seen, last_seen, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 't', 't', 't', 't')
+    `);
+    expect(() =>
+      insertIssue.run('issue-1', 'Scenario', 'scenario', 'user', 'cli', 'open', 1, 0, 0),
+    ).not.toThrow();
+    // Active issue titles are unique by normalized key.
+    expect(() =>
+      insertIssue.run('issue-2', 'Scenario 2', 'scenario', 'user', 'cli', 'open', 1, 0, 0),
+    ).toThrow();
+    // Source and status are enums.
+    expect(() =>
+      insertIssue.run('issue-3', 'Other', 'other', 'nope', 'cli', 'open', 1, 0, 0),
+    ).toThrow();
+    expect(() =>
+      insertIssue.run('issue-4', 'Third', 'third', 'user', 'cli', 'nope', 1, 0, 0),
+    ).toThrow();
+    // Experimenting needs a success condition, current solution, and follow-up.
+    expect(() =>
+      insertIssue.run('issue-5', 'Fourth', 'fourth', 'user', 'cli', 'experimenting', 1, 0, 0),
+    ).toThrow();
+    // Terminal statuses need a resolution note.
+    expect(() =>
+      insertIssue.run('issue-6', 'Fifth', 'fifth', 'user', 'cli', 'dropped', 1, 0, 0),
+    ).toThrow();
+
+    const insertSolution = db.prepare(`
+      INSERT INTO issue_solutions
+        (id, issue_id, description, first_step, expected_effect, cost, success_signal,
+         ruled_out_if_fail, status, dose, follow_up_at, result_note, created_at, updated_at)
+      VALUES (?, 'issue-1', 'Solution', 'Step', 'Effect', 'Cost', 'Signal', 'Ruled out',
+              ?, ?, ?, ?, 't', 't')
+    `);
+    expect(() => insertSolution.run('solution-1', 'proposed', null, null, null)).not.toThrow();
+    // A trying solution needs dose and follow-up date.
+    expect(() => insertSolution.run('solution-2', 'trying', null, null, null)).toThrow();
+    expect(() =>
+      insertSolution.run('solution-3', 'trying', '7 days', '2026-12-15', null),
+    ).not.toThrow();
+    // Only one trying solution per issue.
+    expect(() =>
+      insertSolution.run('solution-4', 'trying', '7 days', '2026-12-16', null),
+    ).toThrow();
+    // Worked/ruled-out solutions need a result note.
+    expect(() =>
+      insertSolution.run('solution-5', 'worked', '7 days', '2026-12-15', null),
+    ).toThrow();
+    expect(() =>
+      insertSolution.run('solution-6', 'worked', '7 days', '2026-12-15', 'It worked'),
+    ).not.toThrow();
+    db.close();
+  });
 });

@@ -7,6 +7,8 @@ import type { SqliteDispatchRepository } from './dispatch-store.js';
 import { handleEvalRpc } from './eval-rpc.js';
 import type { SqliteEvalRepository } from './eval-store.js';
 import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
+import { handleIssueRpc } from './issue-rpc.js';
+import type { SqliteIssueRepository } from './issue-store.js';
 import type { MasteryCheckRunner } from './mastery-check.js';
 import { handleMasteryRpc } from './mastery-rpc.js';
 import type { SqliteMasteryRepository } from './mastery-store.js';
@@ -78,6 +80,7 @@ export interface RpcDependencies {
   readonly proactive?: SqliteProactiveRepository;
   readonly dispatch?: SqliteDispatchRepository;
   readonly reviews?: SqliteReviewRepository;
+  readonly issues?: SqliteIssueRepository;
 }
 
 /**
@@ -219,6 +222,18 @@ export async function handleRpc(
     case 'review.mistake_list':
     case 'review.mistake_update':
       return handleReviewRpc(body.method, id, body.params, dependencies.reviews);
+    case 'issue.create':
+    case 'issue.get':
+    case 'issue.list':
+    case 'issue.diagnose':
+    case 'issue.add_solutions':
+    case 'issue.select_solution':
+    case 'issue.schedule':
+    case 'issue.follow_up':
+    case 'issue.close':
+    case 'issue.due':
+    case 'issue.stats':
+      return handleIssueRpc(body.method, id, body.params, dependencies.issues);
     default:
       return failure(id, RPC_ERROR_CODES.methodNotFound, 'Method not found');
   }

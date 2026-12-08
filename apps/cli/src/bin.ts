@@ -23,6 +23,7 @@ import {
 import { dispatchUsage, parseDispatchArgs, runDispatch } from './dispatch.js';
 import { evalUsage, parseEvalArgs, runEval } from './eval.js';
 import { inboxUsage, parseInboxArgs, runInbox } from './inbox.js';
+import { issueUsage, parseIssueArgs, runIssue } from './issue.js';
 import { masteryUsage, parseMasteryArgs, runMastery } from './mastery.js';
 import { memoryUsage, parseMemoryArgs, runMemory } from './memory.js';
 import { formatReplaySummary, replaySession } from './replay.js';
@@ -284,6 +285,14 @@ async function dispatch(
       }
       return runReview(client, command, io);
     }
+    case 'issue': {
+      const command = parseIssueArgs(rest);
+      if (typeof command === 'string') {
+        io.err(command);
+        return 2;
+      }
+      return runIssue(client, command, io);
+    }
     case 'health': {
       if (rest.length > 0) {
         io.err('usage: marvis health');
@@ -466,6 +475,8 @@ function commandUsage(command: string): string {
       return dispatchUsage();
     case 'review':
       return reviewUsage();
+    case 'issue':
+      return issueUsage();
     case 'login':
       return 'usage: marvis login';
     case 'logout':
@@ -502,6 +513,7 @@ commands:
   inbox [command]            read and answer proactive messages
   dispatch <command>         manage the task pool and daily dispatch plans
   review <command>           run the weekly review and mistake book
+  issue <command>            diagnose recurring problems and track experiments
   health                     gateway health
   replay <session.jsonl>     summarize a dsh session log
   help                       show this help

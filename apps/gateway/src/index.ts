@@ -10,6 +10,7 @@ import { SqliteDispatchRepository } from './dispatch-store.js';
 import { ensureEvalSeedSets } from './eval-seed.js';
 import { SqliteEvalRepository } from './eval-store.js';
 import { createHarness, resolveDshHome } from './harness.js';
+import { SqliteIssueRepository } from './issue-store.js';
 import { createLogger, messageLogger } from './logger.js';
 import { MasteryCheckService } from './mastery-check.js';
 import { masteryModelsFromEnv } from './mastery-model.js';
@@ -100,6 +101,7 @@ const inject = new MemoryInjectService({ memory, logger: messageLogger(logger) }
 const proactive = new SqliteProactiveRepository(db);
 const dispatch = new SqliteDispatchRepository(db);
 const reviews = new SqliteReviewRepository(db, dispatch);
+const issues = new SqliteIssueRepository(db, dispatch);
 const seededAuthorizations = proactive.seedDefaultAuthorizations();
 if (seededAuthorizations > 0) {
   logger.info({ created: seededAuthorizations }, 'proactive authorizations seeded');
@@ -140,6 +142,7 @@ const app = createApp({
   proactive,
   dispatch,
   reviews,
+  issues,
   ...(masteryCheck === undefined ? {} : { masteryCheck }),
   inject,
   ...(extract === undefined ? {} : { extract }),

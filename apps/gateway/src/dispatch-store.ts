@@ -392,11 +392,16 @@ export class SqliteDispatchRepository {
         );
 
       const selected: DispatchItemRecord[] = [];
+      const selectedIssues = new Set<string>();
       let minutes = 0;
       const counts = { work: 0, life: 0, interest: 0 };
       for (const item of ordered) {
         if (selected.length >= MAX_PLAN_ITEMS) {
           break;
+        }
+        // coach-diagnose: at most one experiment action per issue per day.
+        if (item.issueId !== null && selectedIssues.has(item.issueId)) {
+          continue;
         }
         const estimate = item.estimatedMinutes ?? 0;
         if (minutes + estimate > capacityMinutes) {
@@ -412,6 +417,9 @@ export class SqliteDispatchRepository {
           continue;
         }
         selected.push(item);
+        if (item.issueId !== null) {
+          selectedIssues.add(item.issueId);
+        }
         minutes += estimate;
         if (item.category === 'work') {
           counts.work += 1;
