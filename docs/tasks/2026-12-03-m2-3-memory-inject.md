@@ -3,6 +3,7 @@
 > 状态（2026-12-03）：切片 1–4 完成（AI 初稿）。注入核心 / 指令读写 / 插件 / 回合接线 / 抽取隔离已实现，独立 review 4 条已修复，`verify:full` PASS（52 files / 500 tests）；**注入核心与插件仍待主人逐行过手**。真实 provider + 真实预置记忆的端到端注入 NOT RUN。
 > 变更（2026-12-05）：usage 权重 v1 置 0（`used_count` 未接线，避免高频注入被反向惩罚），排序实际为 `0.45*rel + 0.25*importance + 0.15*recency + 0.05*subject`；R4 已按新公式重跑。新增 `diversity_drop` / `prepare_failed` 结果，补齐多样性裁剪与准备失败的可观测性。
 > 设计依据：[`../modules/memory-inject.md`](../modules/memory-inject.md) v0.4。
+> 2026-12-08 更新：追踪记录已从 dsh `appendPluginRecord` 改为插件侧车 JSONL（`<dshHome>/memory/inject-traces/<session>.jsonl`）；`appendPluginRecord` 是实验 API，链接插件在真实会话必抛 `Receiver must be an instance of class Session`。以实现与 `memory-inject.md` v0.8 为准。
 > 关键路径：按 `AGENTS.md` 学习协议，注入属关键路径，主人需逐行过手后才能标完成。
 
 ## 目标
@@ -116,3 +117,5 @@ NOT RUN：
 - gateway + CLI 手工链路：写入记忆 → 对话 → 检查注入块 / `plugin:marvis/memory-inject` 记录。
 - Docker 构建含新插件的镜像（本机未重跑 `docker build`）。
 - 注入相关性 / 预算参数的真实效果（权重、阈值、条数均为初始假设）。
+
+> 2026-12-08 更新：fake-provider 会话级 E2E 已在真实 dsh runtime 观察注入送达与侧车 trace（`pnpm e2e:memory` PASS，见 [`2026-12-07-m2-fake-provider-e2e.md`](2026-12-07-m2-fake-provider-e2e.md)）；真实 provider / 真实模型端到端仍 NOT RUN。

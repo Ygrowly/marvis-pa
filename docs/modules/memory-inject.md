@@ -1,7 +1,7 @@
 # memory-inject（记忆注入）
 
 > 模块文档。索引 / 术语 / 跨模块不变量见 [`../DOMAIN.md`](../DOMAIN.md)；存储与检索见 [`memory-store.md`](memory-store.md)；抽取见 [`memory-extract.md`](memory-extract.md)；里程碑见 [`../PLAN.md`](../PLAN.md)。
-> 状态：v0.7（2026-12-06，阈值 / usage 决议：保留相对阈值、usage 保持 0）。v0.6（2026-12-05，M2-3b 旧块投影：gateway 读会话日志里的旧注入块，按当前 store 状态重算替换内容；插件用核心 `user/message` + `surfaceOp replace` 改请求表面，日志保留旧事件）。v0.5（2026-12-05，v1 关闭 usage 权重；补 `diversity_drop` / `prepare_failed` 结果）。v0.4（2026-12-03，M2-3 实现对齐：gateway 算块 + 指令文件 → `@marvis/memory-inject` 在第一步 `agent/pre-step` 注入；注入消息 `source.kind='memory-inject'`，抽取不再把它当用户证据；sensitive 不进模型上下文）。v0.3（2026-12-01，转正分层对齐：candidate 不静默注入，D 档候选可在高相关时以问句确认）。决定：按场景固定 token / 条数上限；只注入 `active`；排序用 FTS5 relevance + importance + recency + subject（usage v1 关闭）；记忆是数据不是指令。改动纪律：schema / 状态机级改动在本文留痕。
+> 状态：v0.8（2026-12-08，追踪从 dsh 插件记录改为插件侧车 JSONL：`appendPluginRecord` 是 dsh 实验 API 且要求同一 `Session` 模块实例，链接插件必抛 `Receiver must be an instance of class Session`）。v0.7（2026-12-06，阈值 / usage 决议：保留相对阈值、usage 保持 0）。v0.6（2026-12-05，M2-3b 旧块投影：gateway 读会话日志里的旧注入块，按当前 store 状态重算替换内容；插件用核心 `user/message` + `surfaceOp replace` 改请求表面，日志保留旧事件）。v0.5（2026-12-05，v1 关闭 usage 权重；补 `diversity_drop` / `prepare_failed` 结果）。v0.4（2026-12-03，M2-3 实现对齐：gateway 算块 + 指令文件 → `@marvis/memory-inject` 在第一步 `agent/pre-step` 注入；注入消息 `source.kind='memory-inject'`，抽取不再把它当用户证据；sensitive 不进模型上下文）。v0.3（2026-12-01，转正分层对齐：candidate 不静默注入，D 档候选可在高相关时以问句确认）。决定：按场景固定 token / 条数上限；只注入 `active`；排序用 FTS5 relevance + importance + recency + subject（usage v1 关闭）；记忆是数据不是指令。改动纪律：schema / 状态机级改动在本文留痕。
 
 ## 1. 边界
 
@@ -9,7 +9,7 @@
 - 注入触发（每轮一次）、查询构造、检索调用；
 - 排序、去重、多样性、token 预算；
 - 注入格式、模型提示、引用标记；
-- `plugin:marvis/memory-inject` 追踪记录、`retrieved` / `used` 计量。
+- 注入 / 替换侧车 trace（`<dshHome>/memory/inject-traces/<session>.jsonl`）、`retrieved` / `used` 计量。
 
 **不拥有**：
 - 记忆存储 / FTS5 / 生命周期（`memory-store`）；
@@ -22,7 +22,7 @@
 - `inject(context) -> { block, memory_ids, tokens, profile, result, replacements }`；
 - `context`：`session_id`、`turn_id`、`user_message`、`scenario`、`scope`、`goal_id?`、`issue_id?`、`previous_blocks?`（本会话仍在 surface 的旧注入块）；
 - 内部调用 `memory-store.search` / `list`（pinned）/ `get`（旧块投影）/ `mark_retrieved` / `feedback`；
-- 写 `plugin:marvis/memory-inject` / `plugin:marvis/memory-inject-replace` 追踪记录。
+- 写侧车 trace：`inject` / `replace` 各一条 JSONL（不含正文）。
 
 ## 2. 注入流程
 
@@ -39,7 +39,7 @@ turn start
   → 读本会话仍在 surface 的旧注入块（≤20），按当前 store 状态算替换内容
   → gateway 写 per-session 指令文件（新块 + replacements）
   → 本轮第一步 agent/pre-step：插件先 surface replace 旧块，再插入新块
-  → 写 plugin:marvis/memory-inject / memory-inject-replace 追踪记录
+  → 写 inject / replace 侧车 trace（JSONL，不含正文）
 ```
 
 - 每轮一次；不在工具调用之间反复刷新；下一轮重新取。
@@ -142,7 +142,7 @@ score = 0.45 * relevance
 **插件侧**（`agent/pre-step`，先于新块插入）：
 - 目标 seq 必须仍在 `session.surface.nodes`；目标事件必须是 `user/message`、id 匹配、`source.kind='memory-inject'`，否则 warn 并跳过。
 - `session.append('user/message', newMessage, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] })`；日志 append-only，旧事件保留。
-- 写 `plugin:marvis/memory-inject-replace` 追踪记录（`ignorable`）。
+- 写 `replace` 侧车 trace。
 - 替换失败不影响本轮对话；旧块仍在 surface 时下一轮会重试。
 
 **回放**：`surfaceOp replace` 是核心事件语义，`foldSurface` / `deriveEventMessage` 在没有插件的情况下也能得到新块；插件缺失只影响写入，不影响恢复会话。
@@ -155,13 +155,15 @@ score = 0.45 * relevance
 - `markRetrieved` 在 gateway 生成块时执行；插件是否真的送达不回溯，所以它是**代理指标**，不是 ground truth。
 - 模型引用 `[mem:id]` → `used_count + 1`；这是代理指标，不是命中率。
 - 用户反馈 → `feedback_score`（-1/0/1）；可解释、可纠正。
-- 写追踪记录（不建表）：由插件在实际注入时用 `appendPluginRecord` 写 `plugin:marvis/memory-inject`（`ignorable` 插件记录；**不能**用 `Session.append` 写自定义事件类型，否则恢复会话时持久化校验会拒绝整个日志）。gateway 不写该记录，只打无正文的 warn 日志（store 失败 / 历史读取失败 / 指令准备失败 / 替换过大等）：
+- 写追踪（不建表）：插件在实际注入 / 替换时写**侧车 JSONL** `<dshHome>/memory/inject-traces/<session>.jsonl`（目录是指令目录的兄弟目录，由 `directivesDir` 推导；一行一条，不记正文）。gateway 不写该文件，只打无正文的 warn 日志（store 失败 / 历史读取失败 / 指令准备失败 / 替换过大等）：
 
 ```json
 {
-  "type": "plugin:marvis/memory-inject",
-  "ignorable": true,
-  "data": {
+  "v": 1,
+  "at": "2026-12-08T08:00:00.000Z",
+  "session_id": "session-...",
+  "kind": "inject",
+  "trace": {
     "turn_id": "...",
     "message_id": "msg_...",
     "scenario": "chat",
@@ -174,13 +176,15 @@ score = 0.45 * relevance
 }
 ```
 
-旧块替换单独记一条（`ignorable`，不记正文）：
+旧块替换单独记一条（不记正文）：
 
 ```json
 {
-  "type": "plugin:marvis/memory-inject-replace",
-  "ignorable": true,
-  "data": {
+  "v": 1,
+  "at": "2026-12-08T08:00:01.000Z",
+  "session_id": "session-...",
+  "kind": "replace",
+  "trace": {
     "turn_id": "...",
     "replaced_message_id": "msg_old",
     "replacement_message_id": "msg_new",
@@ -192,8 +196,11 @@ score = 0.45 * relevance
 }
 ```
 
+- 为什么不用 dsh 插件记录：`appendPluginRecord` 是 dsh 的实验 API（其 README 明确外部插件不得调用），且 `Session` 是带私有字段的 brand 检查，链接进 profile 的插件解析到另一份 `@deepseek-ai/dsh-session`，真实会话上必抛 `Receiver must be an instance of class Session`。`Session.append` 也不能记自定义类型：非 `ignorable` 的未知事件会让恢复会话时持久化校验拒绝整个日志。侧车 trace 不碰会话格式 / 模型表面，代价是 fork/resume 不携带、无跨会话索引；对诊断够用。
 - 注入 trace 只在插件实际插入非空块时写；空块路径的 `no_hit` / `store_timeout` / `prepare_failed` 只出现在指令里，由 gateway warn 日志与指令生命周期反映。
 - 替换 trace 在每次成功 append 替换事件后写；插件跳过（seq 不在 surface / 目标不匹配）时只 warn，不写 trace。
+- trace 写入失败只 warn：注入 `memory-inject: trace append failed (...)`，替换 `memory-inject: replacement trace append failed (...)`，都不影响注入 / 替换本身。
+- trace 文件按会话累积，v1 不自动清理；只含 id / 分数 / 计数，不含记忆正文或用户消息全文。**不进入每日备份**（备份只含 DB、`dsh/sessions`、`dsh/marvis` 与 profile 配置，见 `apps/gateway/src/backup.ts`）；需要时手工归档 `<dshHome>/memory/inject-traces/`。
 - `diversity_drop`：同一 subject 超过 2 条被裁剪；若同时有预算丢弃，`budget_drop` 优先。
 - `prepare_failed`：gateway 注入准备异常时写空指令的兜底结果；`injectMemories` 本身不会返回它，也不会产生插件 trace。
 - 不记记忆正文；不记用户消息全文。
@@ -208,14 +215,14 @@ score = 0.45 * relevance
 | `coach-goals` | 读 active goal / 主障碍做 query；不写 |
 | `coach-dispatch` / `coach-review` / `coach-diagnose` | 提供 scenario / goal / issue 上下文；不写 |
 | `mastery` | procedure 可作上下文；不算证据 |
-| `eval` | 读 `plugin:marvis/memory-inject` 记录；命中率人工抽样；sensitive 排除 |
+| `eval` | 读侧车 trace 做对账（v1 未接线）；命中率人工抽样；sensitive 排除 |
 | `gateway` | 调 `inject`；不做排序 / 预算 |
 | `proactive` | 不交互 |
 | `profile-serve` | v1.x 只读；不写 |
 
 ## 9. v1 范围 / 延后 / 待验证
 
-**v1 做**：每轮一次；active only；FTS5 检索；加权排序（usage v1 关闭）；去重 / 多样性；分场景预算；注入格式；旧块投影（M2-3b，surface replace）；`plugin:marvis/memory-inject` / `memory-inject-replace` 追踪记录；引用 / 反馈计量（`[mem:id]` 解析延后）；sensitive 私有上下文。实现（2026-12-03 / 12-05）：核心 `apps/gateway/src/memory-inject.ts`；指令读写 `apps/gateway/src/memory-inject-directive.ts`；旧块读取 `apps/gateway/src/memory-inject-history.ts`；插件 `plugins/memory-inject/`；v1 固定 `scenario='chat'`、`scope=user:owner`，query = 当前用户消息（goal / issue / 引用计量延后）。
+**v1 做**：每轮一次；active only；FTS5 检索；加权排序（usage v1 关闭）；去重 / 多样性；分场景预算；注入格式；旧块投影（M2-3b，surface replace）；侧车 `inject` / `replace` trace；引用 / 反馈计量（`[mem:id]` 解析延后）；sensitive 私有上下文。实现（2026-12-03 / 12-05 / 12-08）：核心 `apps/gateway/src/memory-inject.ts`；指令读写 `apps/gateway/src/memory-inject-directive.ts`；旧块读取 `apps/gateway/src/memory-inject-history.ts`；插件 `plugins/memory-inject/`（trace 写入 `src/trace.ts`）；v1 固定 `scenario='chat'`、`scope=user:owner`，query = 当前用户消息（goal / issue / 引用计量延后）。
 
 **v1.x 延后**：向量检索 / cross-encoder 重排；动态预算；多轮记忆；共享 / 多人上下文；A/B 注入；自动权重调优；记忆压缩；`[mem:id]` 解析 / `used_count` 接线（启用 usage 权重的前提）；投影时重新检索 / 跨旧块合并。
 
@@ -248,6 +255,8 @@ trace：result=injected, memory_ids=[...], tokens=180。
 > 示例是目标行为；v1 未解析 `[mem:id]`，`used_count` 不累加，usage 权重为 0。
 
 ## 11. 变更记录
+
+- 2026-12-08（v0.8）：追踪从 dsh 插件记录改为插件侧车 JSONL。会话级 E2E（真实 gateway + 真实 dsh + fake provider）发现 `appendPluginRecord` 在真实会话上必抛 `Receiver must be an instance of class Session`：dsh 的 README 明确外部插件不得调用该实验 API，且 `Session` 的私有字段 brand 检查要求插件与 harness 使用同一份 `@deepseek-ai/dsh-session` 模块实例，`link:` 进 profile 的插件解析到仓库 copy，profile 的 harness 用另一份 copy。追踪是诊断数据，改为 `<dshHome>/memory/inject-traces/<session>.jsonl`（一行一条 `{v,at,session_id,kind,trace}`），写入失败只 warn，不影响注入；代价是 fork/resume 不携带（诊断不需要）。旧块替换逻辑不依赖 trace（gateway 从会话日志的 `source.kind='memory-inject'` 消息重放），不受影响。验证：`pnpm e2e:memory` PASS（manual 抽取 / 注入送达 / 旧块替换 / session_end 抽取），注入 / fake 单测 6 files / 29 tests（含 sidecar 2 例）。
 
 - 2026-12-06：阈值 / usage 决议。阈值保留「相对本批最高分」语义，`RELEVANCE_THRESHOLD` 改名 `INJECT_RELEVANCE_FLOOR`（避免被读成绝对相关性），补真实 store 归一化单测（最高分恒为 1 + 按 raw BM25 重算归一化比例），并统一 §3 阈值条目的相对口径表述；usage 保持 0，等 `[mem:id]` / 反馈信号接上再启用。绝对阈值校准列入 M4。验证：目标测试 95 passed（memory-store / memory-inject / eval-runner）。
 

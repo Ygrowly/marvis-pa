@@ -81,6 +81,7 @@ flowchart TD
 - 误以为 pre-step 插到整个 prompt 最前会破坏前缀缓存；实际是追加在当前回合边界，旧前缀不变。
 - 把全局 revision 当重写触发器；实际只做门闩，重写由 per-session 注入 id 集合决定。
 - 以为投影必须先维护 per-session id 集合 / revision；实际直接读会话日志里仍在 surface 的旧块、按当前 store 状态重算行内容更简单，也天然覆盖 status / scope / sensitivity 变化。
+- 2026-12-08：把 dsh `appendPluginRecord` 当成外部插件可用的写日志 API；实际它是 `packages/experimental/` 专用，且 `Session` 的私有字段 brand 检查要求插件与 harness 共用同一份 `@deepseek-ai/dsh-session` 模块实例——`link:` 进 profile 的插件解析仓库 copy，真实会话必抛 `Receiver must be an instance of class Session`，异常被插件的 best-effort catch 吞掉，单测（fake session）永远发现不了。教训：外部插件只用「实例方法 + 类型导入」，跨包运行时函数要验证模块实例一致性；关键路径的异常不能只 warn，E2E 必须断言副产品真的落盘。
 - 通过证据：能推出 stale 检测按 per-session id；能选出 A（核心 replace）并说清 replay 理由；能回答替换内容由 gateway 算（插件无 store、单写者）。
 - 本次覆盖 G0–G8；G8 迁移题答对；未做闭卷主图重画，按 0–5 仍多为 L3（提示下能做），未到 L4。
 
