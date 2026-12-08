@@ -419,7 +419,7 @@ function toApiPlan(plan: DispatchPlanRecord) {
   };
 }
 
-function toApiItem(item: DispatchItemRecord) {
+export function toApiItem(item: DispatchItemRecord) {
   return {
     id: item.id,
     plan_id: item.planId,

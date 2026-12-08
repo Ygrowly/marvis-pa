@@ -109,7 +109,7 @@
 - [ ] `proactive-scheduler` / `timing`：cron、持久化、补偿、窗口 / 免打扰 / 上限、CLI/Web inbox、badcase；设计见 [`modules/proactive.md`](modules/proactive.md)。M3-0 核心完成（2026-12-08）：schema v8、30s tick、5 triggers、频率 / 过期 / pause、`proactive.*` RPC、`marvis inbox` CLI；M3-1 已接入早晚两个内容方（`morning_plan` / `evening_review`），Web inbox UI 待后续，待过手
 - [ ] `coach-dispatch`：每日 ≤3 / 1 要事、估时 + 预写障碍、三对照；设计见 [`modules/coach-dispatch.md`](modules/coach-dispatch.md)。M3-1 确定性核心完成（2026-12-08）：schema v9、池子 / 生成 / 状态机 / 三对照 / carryover / stats、`dispatch.*` RPC、`marvis dispatch` CLI、早晚内容方；自然语言 dump 解析与模型分类延后 M3-1b，待过手
 - [ ] `coach-review`：周检六步、归因三查、拖延分诊、阈值判效、时间四分类、错题本；设计见 [`modules/coach-review.md`](modules/coach-review.md)。M3-2 确定性核心完成（2026-12-08）：schema v10、周窗口 / prepare 快照 / 状态机 / 六步 close 校验、错题本去重、`review.*` RPC、`marvis review` CLI、`weekly_review` 内容方；独立 review 无 Blocker / Major，5 条 Minor 已修复；模型叙事与自动归因延后 M3-2b，待过手
-- [ ] `coach-diagnose`：issue 生命周期、AQAL、方案 ≥5、跟进；设计见 [`modules/coach-diagnose.md`](modules/coach-diagnose.md)
+- [ ] `coach-diagnose`：issue 生命周期、AQAL、方案 ≥5、跟进；设计见 [`modules/coach-diagnose.md`](modules/coach-diagnose.md)。M3-3 确定性核心完成（2026-12-08）：schema v11、创建 / 去重 / 生命周期 / AQAL / 方案池 / 实验 / 五种跟进、`issue.*` RPC、`marvis issue` CLI、`issue.schedule` 进派单、due / stats；独立 review 1 Major（同一 issue 每天最多 1 条派单）+ 4 Minor 已修复，模型叙事与自动诊断延后 M3-3b，待过手
 - [ ] agent eval seed：`dispatch` / `review_attribution` 10–20 case + 手动 gate
 - [ ] 内容情报站管线 + 选稿纪律（必须引用当前障碍，否则不推）
 

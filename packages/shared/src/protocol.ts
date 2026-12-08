@@ -25,6 +25,9 @@ export const RPC_ERROR_CODES = {
   reviewUnavailable: 4070,
   reviewNotFound: 4074,
   reviewState: 4078,
+  issueUnavailable: 4080,
+  issueNotFound: 4084,
+  issueState: 4088,
   sessionBusy: 4090,
   clientMsgInUse: 4091,
   memoryState: 4092,
@@ -60,6 +63,9 @@ export type RpcErrorKind =
   | 'review_unavailable'
   | 'review_not_found'
   | 'review_state'
+  | 'issue_unavailable'
+  | 'issue_not_found'
+  | 'issue_state'
   | 'session_busy'
   | 'client_msg_id_in_use'
   | 'memory_state'
@@ -230,6 +236,12 @@ export function rpcErrorKind(code: number): RpcErrorKind {
       return 'review_not_found';
     case RPC_ERROR_CODES.reviewState:
       return 'review_state';
+    case RPC_ERROR_CODES.issueUnavailable:
+      return 'issue_unavailable';
+    case RPC_ERROR_CODES.issueNotFound:
+      return 'issue_not_found';
+    case RPC_ERROR_CODES.issueState:
+      return 'issue_state';
     case RPC_ERROR_CODES.sessionBusy:
       return 'session_busy';
     case RPC_ERROR_CODES.clientMsgInUse:

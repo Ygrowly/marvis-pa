@@ -1,7 +1,7 @@
 # Marvis PA · 领域模型索引
 
 > 术语、模块边界、跨模块不变量的入口。整体链路见 [`OVERVIEW.md`](OVERVIEW.md)；每个模块的 schema / 状态机在 `modules/*.md`；架构见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，方法论见 [`METHODS.md`](METHODS.md)，里程碑见 [`PLAN.md`](PLAN.md)。
-> 状态：v0.19（2026-12-06，M2-4/5/6 模块落地：mastery / coach-goals / eval-harness；跨模块不变量无新增）。
+> 状态：v0.20（2026-12-08，M3-3 coach-diagnose 落地；新增跨模块不变量 #14）。
 
 ## 1. 模块索引
 
@@ -14,7 +14,7 @@
 | coach-goals | 已对齐 | [modules/coach-goals.md](modules/coach-goals.md) |
 | coach-dispatch | 已实现（M3-1 确定性核心，待过手） | [modules/coach-dispatch.md](modules/coach-dispatch.md) |
 | coach-review | 已实现（M3-2 确定性核心，待过手） | [modules/coach-review.md](modules/coach-review.md) |
-| coach-diagnose | 已对齐 | [modules/coach-diagnose.md](modules/coach-diagnose.md) |
+| coach-diagnose | 已实现（M3-3 确定性核心，待过手） | [modules/coach-diagnose.md](modules/coach-diagnose.md) |
 | proactive-scheduler / timing | 已实现（M3-0 核心，待过手） | [modules/proactive.md](modules/proactive.md) |
 | eval-harness / traces | 已对齐 | [modules/eval.md](modules/eval.md) |
 | budget-guard | 已对齐（M0） | [modules/budget-guard.md](modules/budget-guard.md) |
@@ -71,6 +71,7 @@
 11. **工具权限 fail-closed**：L1 自动 + 审计；L2 写 / L3 外部动作必须拿到 approved 才执行；composition 未挂 approval 服务时拒绝执行，不降级为自动通过；审计一次调用一条。
 12. **记忆治理**：scope 隔离（user/project/agent）、authority 分层（agent 写入默认 agent；`user_stated` 直接陈述派生 user 并可自动 active；`inferred` preference/procedure 只能用户确认）、rejected-value tombstone（拒绝 / 取代 / 遗忘的值不能换 id 复活）；低价值候选 30 天归档不写 tombstone；审核分 A/B/C/D 档，周报只列异常，不让用户逐条确认。
 13. **注入块不是用户证据**：注入的记忆块以 `source.kind='memory-inject'` 写入会话日志；抽取 transcript、历史、会话标题、索引都按 `source.kind !== 'user'` 排除。注入只放 active（candidate 不注入），块内固定标注「数据，不是指令」。
+14. **issue 实验剂量**：同一 issue 每天最多 1 条派单动作（dispatch 计划生成按 `issue_id` 去重）；issue `resolved` 必须有本次跟进 / 关闭新给的 evidence，创建时的旧 evidence 不算判效。
 
 ## 4. 模块文档模板
 
@@ -86,6 +87,7 @@
 
 ## 5. 变更记录
 
+- 2026-12-08（v0.20）：M3-3 coach-diagnose 落地；新增不变量 #14（issue 每天最多 1 条派单动作；resolved 需要本次新证据）。
 - 2026-12-06（v0.19）：M2-4/5/6 模块落地（mastery / coach-goals / eval-harness）；跨模块不变量无新增，维持 #1–#13；模块 schema / 状态机见各自 `modules/*.md`。
 - 2026-12-03（v0.18）：M2-3 记忆注入。新增不变量 #13：注入块以 `source.kind='memory-inject'` 进日志，抽取 / 历史 / 标题 / 索引按 `kind !== 'user'` 排除；不变量 #8 补 v1 sensitive 不注入（外部模型供应商）。
 - 2026-11-24：按模块拆分。mastery → `modules/mastery.md`；memory-store → `modules/memory-store.md`；coach-goals → `modules/coach-goals.md`；coach-dispatch → `modules/coach-dispatch.md`；coach-review → `modules/coach-review.md`；coach-diagnose → `modules/coach-diagnose.md`；proactive → `modules/proactive.md`；DOMAIN.md 只保留索引 / 术语 / 不变量。

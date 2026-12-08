@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
  * The module docs remain the specification for each table; this file only
  * sequences their DDL so session and memory share a single writer connection.
  */
-export const GATEWAY_SCHEMA_VERSION = 10;
+export const GATEWAY_SCHEMA_VERSION = 11;
 
 const SESSION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS gateway_sessions (
@@ -754,6 +754,112 @@ const REVIEW_SCHEMA = `
     ON mistakes(cause_key, status);
 `;
 
+const ISSUE_SCHEMA = `
+  -- v11: coach-diagnose owns issue lifecycles and their solution pool.
+  -- dispatch_items.issue_id already exists in v9, so scheduling only adds rows.
+  CREATE TABLE IF NOT EXISTS issues (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL
+      CHECK (length(title) BETWEEN 1 AND 300),
+    -- Normalized dedupe key (trim + collapse whitespace + lowercase).
+    title_key TEXT NOT NULL
+      CHECK (length(title_key) BETWEEN 1 AND 300),
+    source_type TEXT NOT NULL
+      CHECK (source_type IN ('review', 'dispatch', 'user', 'mastery')),
+    source_ref TEXT NOT NULL
+      CHECK (length(source_ref) BETWEEN 1 AND 500),
+    evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'open'
+      CHECK (status IN ('open', 'diagnosing', 'experimenting', 'resolved', 'escalated', 'dropped')),
+    occurrence_count INTEGER NOT NULL DEFAULT 1
+      CHECK (occurrence_count >= 1),
+    is_complex INTEGER NOT NULL DEFAULT 0
+      CHECK (is_complex IN (0, 1)),
+    is_stuck INTEGER NOT NULL DEFAULT 0
+      CHECK (is_stuck IN (0, 1)),
+    diagnosis_json TEXT,
+    root_causes_json TEXT,
+    success_condition TEXT
+      CHECK (success_condition IS NULL OR length(success_condition) BETWEEN 1 AND 500),
+    current_solution_id TEXT,
+    follow_ups_json TEXT NOT NULL DEFAULT '[]',
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    follow_up_at TEXT
+      CHECK (follow_up_at IS NULL OR length(follow_up_at) = 10),
+    resolved_at TEXT,
+    resolution_note TEXT
+      CHECK (resolution_note IS NULL OR length(resolution_note) BETWEEN 1 AND 1000),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+      status <> 'experimenting'
+      OR (success_condition IS NOT NULL AND current_solution_id IS NOT NULL AND follow_up_at IS NOT NULL)
+    ),
+    CHECK (
+      status <> 'resolved'
+      OR (resolved_at IS NOT NULL AND resolution_note IS NOT NULL)
+    ),
+    CHECK (
+      status NOT IN ('escalated', 'dropped')
+      OR resolution_note IS NOT NULL
+    )
+  );
+
+  -- One active issue per normalized title; terminal issues do not block a new
+  -- occurrence from being created later.
+  CREATE UNIQUE INDEX IF NOT EXISTS issues_active_title
+    ON issues(title_key)
+    WHERE status IN ('open', 'diagnosing', 'experimenting');
+  CREATE INDEX IF NOT EXISTS issues_status_follow_up
+    ON issues(status, follow_up_at);
+  CREATE INDEX IF NOT EXISTS issues_source_created
+    ON issues(source_type, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS issue_solutions (
+    id TEXT PRIMARY KEY,
+    issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+    description TEXT NOT NULL
+      CHECK (length(description) BETWEEN 1 AND 500),
+    first_step TEXT NOT NULL
+      CHECK (length(first_step) BETWEEN 1 AND 500),
+    expected_effect TEXT NOT NULL
+      CHECK (length(expected_effect) BETWEEN 1 AND 500),
+    cost TEXT NOT NULL
+      CHECK (length(cost) BETWEEN 1 AND 500),
+    success_signal TEXT NOT NULL
+      CHECK (length(success_signal) BETWEEN 1 AND 500),
+    ruled_out_if_fail TEXT NOT NULL
+      CHECK (length(ruled_out_if_fail) BETWEEN 1 AND 500),
+    source_ref TEXT
+      CHECK (source_ref IS NULL OR length(source_ref) <= 500),
+    status TEXT NOT NULL DEFAULT 'proposed'
+      CHECK (status IN ('proposed', 'trying', 'worked', 'ruled_out', 'abandoned')),
+    dose TEXT
+      CHECK (dose IS NULL OR length(dose) <= 200),
+    follow_up_at TEXT
+      CHECK (follow_up_at IS NULL OR length(follow_up_at) = 10),
+    result_note TEXT
+      CHECK (result_note IS NULL OR length(result_note) BETWEEN 1 AND 1000),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+      status <> 'trying'
+      OR (dose IS NOT NULL AND follow_up_at IS NOT NULL)
+    ),
+    CHECK (
+      status NOT IN ('worked', 'ruled_out')
+      OR result_note IS NOT NULL
+    )
+  );
+
+  CREATE INDEX IF NOT EXISTS issue_solutions_issue_status
+    ON issue_solutions(issue_id, status);
+  CREATE UNIQUE INDEX IF NOT EXISTS issue_solutions_one_trying
+    ON issue_solutions(issue_id)
+    WHERE status = 'trying';
+`;
+
 interface Migration {
   readonly version: number;
   readonly sql: string;
@@ -769,6 +875,7 @@ const MIGRATIONS: readonly Migration[] = [
   { version: 8, sql: PROACTIVE_SCHEMA },
   { version: 9, sql: DISPATCH_SCHEMA },
   { version: 10, sql: REVIEW_SCHEMA },
+  { version: 11, sql: ISSUE_SCHEMA },
 ];
 
 /**

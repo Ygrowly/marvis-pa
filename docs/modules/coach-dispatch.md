@@ -260,7 +260,7 @@ agent 分类：
 
 | 文档项 | 实现 |
 |---|---|
-| `plan_generate` | 确定性选择：主障碍策略 > 其他策略 > issue > breakpoint > goal > work > life > learning（兴趣）；同分按 `created_at`、`id`；无候选返回 null（不建计划）；一天一个计划，重复生成 4068 |
+| `plan_generate` | 确定性选择：主障碍策略 > 其他策略 > issue > breakpoint > goal > work > life > learning（兴趣）；同分按 `created_at`、`id`；同一 `issue_id` 每天最多 1 条；无候选返回 null（不建计划）；一天一个计划，重复生成 4068 |
 | 分类 | RPC / CLI 收显式 `category`，默认 `other`；`other` 不进计划 |
 | 容量 | low / normal / high = 60 / 120 / 180；`capacity_minutes` 精确覆盖；超容量跳过该条不硬塞；改容量不自动砍条目；只改档位时分钟数同步到新档默认 |
 | 要事 | 已选条目中第一条带 strategy / issue / breakpoint / goal；都没有取第一条；life 或无 goal 的 learning 自动写 `most_important_reason='无目标线条目，按优先级选出的要事'` |
@@ -280,10 +280,11 @@ agent 分类：
 - stats 只给总量与障碍命中率，未算「近 7 天实际分钟中位数」校准值；范围内 draft 计划也计入（决策 12 的口径），用于复盘时需注意分母。
 - 晚间多条计划共享 routine 2/天频率上限；当天计划倒序优先，旧逾期计划超出名额时记 `skipped(frequency)`，不丢 occurrence。
 - dispatch 推送 payload 目前一律 `sensitivity='normal'`；条目若含健康 / 情绪 / 关系等敏感描述，不会自动走 L3 确认（M3-1b 模型分类补）。
-- 计划生成只读 coach-goals 的主障碍与策略 id；`issue_id` 只透传，不校验来源模块。
+- 计划生成只读 coach-goals 的主障碍与策略 id；`issue_id` 只透传，不校验来源模块；计划内同一 `issue_id` 每天最多 1 条（coach-diagnose 的实验剂量纪律）。
 
 ## 13. 变更记录
 
 - 2026-11-24：coach-dispatch 对齐。决定：晚间 dump 进池子，池子与计划分离（`plan_id NULL`）；一天一个全局计划 ≤3 件 + 1 要事；分类 work/life/project/learning/other；project 必须挂 goal，work/life 可无 goal 但有每日上限，无 goal 的 learning 按兴趣限 1 件；容量三档 low/normal/high（60/120/180，假设）不要求精确分钟；晚上三对照；miss 不自动顺延，用户标注后重新进池，carry 2 次标记拆小/换策略。
 - 2026-11-24：增加 `issue_id`；计划条目链接规则改为 goal/strategy/breakpoint/issue 至少一个（work/life 维护例外）；carry 2 次可建 issue；与 coach-diagnose 对接。
 - 2026-12-08：M3-1 实现映射（schema v9 + store / RPC / CLI / 早晚内容方）；确定性选择与自动要事理由落表（§12）。独立 review 后修正：晚间计划倒序（当天优先）避免共享 routine 上限饿死当天三对照；`plan_update` 改档位同步默认分钟数；`item_list` 允许省略 params；provider summary 截断 500；carryover 增加重复调用保护；CLI 先验非法日期 / 分钟数。
+- 2026-12-08：M3-3 对接补规则。计划生成对同一 `issue_id` 每天最多选 1 条；池子仍可保留多条候选，未选中的留到后续日期。

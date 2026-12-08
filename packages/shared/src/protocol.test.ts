@@ -51,6 +51,9 @@ describe('protocol helpers', () => {
     expect(rpcErrorKind(RPC_ERROR_CODES.reviewUnavailable)).toBe('review_unavailable');
     expect(rpcErrorKind(RPC_ERROR_CODES.reviewNotFound)).toBe('review_not_found');
     expect(rpcErrorKind(RPC_ERROR_CODES.reviewState)).toBe('review_state');
+    expect(rpcErrorKind(RPC_ERROR_CODES.issueUnavailable)).toBe('issue_unavailable');
+    expect(rpcErrorKind(RPC_ERROR_CODES.issueNotFound)).toBe('issue_not_found');
+    expect(rpcErrorKind(RPC_ERROR_CODES.issueState)).toBe('issue_state');
     expect(rpcErrorKind(RPC_ERROR_CODES.invalidParams)).toBe('invalid_params');
     expect(rpcErrorKind(9999)).toBe('unknown');
   });

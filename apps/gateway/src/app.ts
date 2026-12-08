@@ -22,6 +22,7 @@ import type { SqliteEvalRepository } from './eval-store.js';
 import { SessionEventBus } from './event-bus.js';
 import { type ChatHarness, createHarness, resolveDshHome } from './harness.js';
 import { isSafeSessionId } from './ids.js';
+import type { SqliteIssueRepository } from './issue-store.js';
 import { createLogger, type Logger, messageLogger } from './logger.js';
 import type { MasteryCheckRunner } from './mastery-check.js';
 import type { SqliteMasteryRepository } from './mastery-store.js';
@@ -59,6 +60,7 @@ type AppOptions = {
   proactive?: SqliteProactiveRepository;
   dispatch?: SqliteDispatchRepository;
   reviews?: SqliteReviewRepository;
+  issues?: SqliteIssueRepository;
   inject?: MemoryInjectRunner;
   /** Overrides `<dshHome>/memory/inject-directives`; tests pass a temp dir. */
   injectDir?: string;
@@ -364,6 +366,7 @@ export function createApp(options: AppOptions = {}) {
         proactive: options.proactive,
         dispatch: options.dispatch,
         reviews: options.reviews,
+        issues: options.issues,
       }),
     );
   });
