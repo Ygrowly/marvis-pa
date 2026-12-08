@@ -31,6 +31,7 @@ import { readInjectedBlocks as readSessionInjectedBlocks } from './memory-inject
 import type { SqliteMemoryRepository } from './memory-store.js';
 import type { SqliteProactiveRepository } from './proactive-store.js';
 import { FixedWindowRateLimiter } from './rate-limit.js';
+import type { SqliteReviewRepository } from './review-store.js';
 import type { SessionHistoryReader } from './rpc.js';
 import { handleRpc } from './rpc.js';
 import { RunGate } from './run-gate.js';
@@ -57,6 +58,7 @@ type AppOptions = {
   eval?: SqliteEvalRepository;
   proactive?: SqliteProactiveRepository;
   dispatch?: SqliteDispatchRepository;
+  reviews?: SqliteReviewRepository;
   inject?: MemoryInjectRunner;
   /** Overrides `<dshHome>/memory/inject-directives`; tests pass a temp dir. */
   injectDir?: string;
@@ -361,6 +363,7 @@ export function createApp(options: AppOptions = {}) {
         eval: options.eval,
         proactive: options.proactive,
         dispatch: options.dispatch,
+        reviews: options.reviews,
       }),
     );
   });

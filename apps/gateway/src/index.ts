@@ -21,6 +21,8 @@ import { MemoryInjectService } from './memory-inject.js';
 import { SqliteMemoryRepository } from './memory-store.js';
 import { ProactiveScheduler } from './proactive-scheduler.js';
 import { SqliteProactiveRepository } from './proactive-store.js';
+import { WeeklyReviewProvider } from './review-providers.js';
+import { SqliteReviewRepository } from './review-store.js';
 import { indexTurnEvents, reconcileSessionIndex } from './session-index.js';
 import { resolveDataDir, resolveDbPath, SqliteSessionRepository } from './session-store.js';
 
@@ -97,15 +99,21 @@ if (masteryCheck === undefined) {
 const inject = new MemoryInjectService({ memory, logger: messageLogger(logger) });
 const proactive = new SqliteProactiveRepository(db);
 const dispatch = new SqliteDispatchRepository(db);
+const reviews = new SqliteReviewRepository(db, dispatch);
 const seededAuthorizations = proactive.seedDefaultAuthorizations();
 if (seededAuthorizations > 0) {
   logger.info({ created: seededAuthorizations }, 'proactive authorizations seeded');
 }
+// Declared before the scheduler calls proactiveTickMs(); a later const would
+// hit the temporal dead zone on gateway startup.
+const DEFAULT_PROACTIVE_TICK_MS = 30_000;
+
 const scheduler = new ProactiveScheduler({
   store: proactive,
   providers: {
     morning_plan: new MorningPlanProvider(dispatch),
     evening_review: new EveningReviewProvider(dispatch),
+    weekly_review: new WeeklyReviewProvider(reviews),
   },
   logger,
   tickMs: proactiveTickMs(),
@@ -131,6 +139,7 @@ const app = createApp({
   eval: evalRepo,
   proactive,
   dispatch,
+  reviews,
   ...(masteryCheck === undefined ? {} : { masteryCheck }),
   inject,
   ...(extract === undefined ? {} : { extract }),
@@ -181,8 +190,6 @@ const shutdown = (signal: string) => {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => shutdown(signal));
 }
-
-const DEFAULT_PROACTIVE_TICK_MS = 30_000;
 
 function proactiveTickMs(): number {
   const raw = process.env.MARVIS_PROACTIVE_TICK_MS?.trim();

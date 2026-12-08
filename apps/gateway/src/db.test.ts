@@ -63,6 +63,8 @@ describe('openGatewayDatabase', () => {
         'push_log',
         'dispatch_plans',
         'dispatch_items',
+        'reviews',
+        'mistakes',
       ]),
     );
     db.close();
@@ -348,6 +350,61 @@ describe('openGatewayDatabase', () => {
     ).not.toThrow();
     // Category is an enum.
     expect(() => insertItem.run('item-5', null, 'x', 'chore', 'pool', 't', 't')).toThrow();
+    db.close();
+  });
+
+  it('adds the review tables when upgrading from version 9', () => {
+    const file = tempDatabasePath();
+    let db = openGatewayDatabase(file);
+    db.prepare(
+      `INSERT INTO dispatch_plans (id, plan_date, capacity, status, created_at, updated_at)
+       VALUES ('plan-v9', '2026-12-08', 'normal', 'draft', 't', 't')`,
+    ).run();
+    db.exec(`
+      DROP TABLE mistakes;
+      DROP TABLE reviews;
+      PRAGMA user_version = 9;
+    `);
+    db.close();
+
+    db = openGatewayDatabase(file);
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(GATEWAY_SCHEMA_VERSION);
+    expect(tableNames(db)).toEqual(expect.arrayContaining(['reviews', 'mistakes']));
+    // v9 dispatch data survives the v10 migration.
+    expect(db.prepare("SELECT id FROM dispatch_plans WHERE id = 'plan-v9'").get()).toEqual({
+      id: 'plan-v9',
+    });
+
+    const insertReview = db.prepare(`
+      INSERT INTO reviews (id, week_start, week_end, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 't', 't')
+    `);
+    expect(() => insertReview.run('review-1', '2026-12-05', '2026-12-11', 'draft')).not.toThrow();
+    // One review per Saturday-start week.
+    expect(() => insertReview.run('review-2', '2026-12-05', '2026-12-11', 'draft')).toThrow();
+    // Status is an enum.
+    expect(() => insertReview.run('review-3', '2026-12-12', '2026-12-18', 'nope')).toThrow();
+
+    const insertMistake = db.prepare(`
+      INSERT INTO mistakes
+        (id, type, description, cause, cause_key, occurrence_count, status, first_seen, last_seen,
+         created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 't', 't', 't', 't')
+    `);
+    expect(() =>
+      insertMistake.run('mistake-1', 'careless', 'Picked easy task', 'cause', 'cause', 1, 'open'),
+    ).not.toThrow();
+    expect(() =>
+      insertMistake.run('mistake-2', 'nope', 'x', 'cause', 'cause', 1, 'open'),
+    ).toThrow();
+    expect(() =>
+      insertMistake.run('mistake-3', 'careless', 'x', 'cause', 'cause', 0, 'open'),
+    ).toThrow();
+    expect(() =>
+      insertMistake.run('mistake-4', 'careless', 'x', 'cause', 'cause', 1, 'nope'),
+    ).toThrow();
     db.close();
   });
 });

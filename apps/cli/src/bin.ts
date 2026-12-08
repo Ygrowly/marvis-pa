@@ -26,6 +26,7 @@ import { inboxUsage, parseInboxArgs, runInbox } from './inbox.js';
 import { masteryUsage, parseMasteryArgs, runMastery } from './mastery.js';
 import { memoryUsage, parseMemoryArgs, runMemory } from './memory.js';
 import { formatReplaySummary, replaySession } from './replay.js';
+import { parseReviewArgs, reviewUsage, runReview } from './review.js';
 import { promptPassword } from './secret.js';
 
 export interface RunDeps {
@@ -275,6 +276,14 @@ async function dispatch(
       }
       return runDispatch(client, command, io);
     }
+    case 'review': {
+      const command = parseReviewArgs(rest);
+      if (typeof command === 'string') {
+        io.err(command);
+        return 2;
+      }
+      return runReview(client, command, io);
+    }
     case 'health': {
       if (rest.length > 0) {
         io.err('usage: marvis health');
@@ -455,6 +464,8 @@ function commandUsage(command: string): string {
       return inboxUsage();
     case 'dispatch':
       return dispatchUsage();
+    case 'review':
+      return reviewUsage();
     case 'login':
       return 'usage: marvis login';
     case 'logout':
@@ -490,6 +501,7 @@ commands:
   eval <command>             run deterministic eval sets and A/B comparisons
   inbox [command]            read and answer proactive messages
   dispatch <command>         manage the task pool and daily dispatch plans
+  review <command>           run the weekly review and mistake book
   health                     gateway health
   replay <session.jsonl>     summarize a dsh session log
   help                       show this help

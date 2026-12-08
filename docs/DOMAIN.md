@@ -13,7 +13,7 @@
 | memory-inject | 已对齐 | [modules/memory-inject.md](modules/memory-inject.md) |
 | coach-goals | 已对齐 | [modules/coach-goals.md](modules/coach-goals.md) |
 | coach-dispatch | 已实现（M3-1 确定性核心，待过手） | [modules/coach-dispatch.md](modules/coach-dispatch.md) |
-| coach-review | 已对齐 | [modules/coach-review.md](modules/coach-review.md) |
+| coach-review | 已实现（M3-2 确定性核心，待过手） | [modules/coach-review.md](modules/coach-review.md) |
 | coach-diagnose | 已对齐 | [modules/coach-diagnose.md](modules/coach-diagnose.md) |
 | proactive-scheduler / timing | 已实现（M3-0 核心，待过手） | [modules/proactive.md](modules/proactive.md) |
 | eval-harness / traces | 已对齐 | [modules/eval.md](modules/eval.md) |
@@ -39,8 +39,8 @@
 | 三对照 | 完成 / 实际分钟 / 障碍是否猜中 | coach-dispatch |
 | 问题 issue | 待诊疗的现象；有根因、方案、跟进日、存活时间 | coach-diagnose |
 | AQAL 四象限 | 内心 / 行为 / 关系文化 / 系统结构的根因检查 | coach-diagnose |
-| 复盘 review | 周检六步 + 归因 + 分诊 + 判效 | coach-review |
-| 错题本 mistake | 四类错误 + 原因 + 消灭动作；同类第三次升级 | coach-review |
+| 复盘 review | 周检六步 + 归因 + 分诊 + 判效；状态 draft → sent → in_progress → closed / skipped | coach-review |
+| 错题本 mistake | 四类错误 + 原因 + 消灭动作；同因去重累计，同类第三次提示升级 | coach-review |
 | 主动调度 proactive | 触发 + 时间窗 + 授权 + 推送日志；v1 通道 CLI/Web | proactive |
 | badcase | 一次期望/实际不符的记录；P0/P1 必须回流成 regression case | eval |
 | gateway | 应用网关/BFF：会话索引、SSE、单用户鉴权、静态 Web；不是模型网关/API 网关 | gateway |

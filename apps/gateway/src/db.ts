@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
  * The module docs remain the specification for each table; this file only
  * sequences their DDL so session and memory share a single writer connection.
  */
-export const GATEWAY_SCHEMA_VERSION = 9;
+export const GATEWAY_SCHEMA_VERSION = 10;
 
 const SESSION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS gateway_sessions (
@@ -688,6 +688,72 @@ const DISPATCH_SCHEMA = `
     ON dispatch_plans(status, plan_date);
 `;
 
+const REVIEW_SCHEMA = `
+  -- v10: weekly review owns one record per Saturday-start week and the
+  -- mistake book. Snapshots are frozen at prepare time; JSON columns are
+  -- deliberately opaque to SQLite so the six-step protocol can evolve.
+  CREATE TABLE IF NOT EXISTS reviews (
+    id TEXT PRIMARY KEY,
+    week_start TEXT NOT NULL UNIQUE
+      CHECK (week_start GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    week_end TEXT NOT NULL
+      CHECK (week_end GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    status TEXT NOT NULL DEFAULT 'draft'
+      CHECK (status IN ('draft', 'sent', 'in_progress', 'closed', 'skipped')),
+    goal_snapshot_json TEXT,
+    stats_json TEXT,
+    time_report_json TEXT,
+    wins_json TEXT,
+    errors_json TEXT,
+    solutions_json TEXT,
+    threshold_check_json TEXT,
+    next_main_obstacle_id TEXT,
+    source_refs_json TEXT,
+    skip_reason TEXT
+      CHECK (skip_reason IS NULL OR length(skip_reason) BETWEEN 1 AND 500),
+    sent_at TEXT,
+    closed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS reviews_status_week
+    ON reviews(status, week_start DESC);
+
+  CREATE TABLE IF NOT EXISTS mistakes (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL
+      CHECK (type IN ('careless', 'others_wrong', 'unknown', 'others_right')),
+    description TEXT NOT NULL
+      CHECK (length(description) BETWEEN 1 AND 500),
+    cause TEXT NOT NULL
+      CHECK (length(cause) BETWEEN 1 AND 500),
+    -- Normalized dedupe key (trim + collapse whitespace + lowercase); SQLite
+    -- lower() is ASCII-only, so the gateway computes this in JS.
+    cause_key TEXT NOT NULL
+      CHECK (length(cause_key) BETWEEN 1 AND 500),
+    elimination_action TEXT
+      CHECK (elimination_action IS NULL OR length(elimination_action) BETWEEN 1 AND 500),
+    category_label TEXT
+      CHECK (category_label IS NULL OR length(category_label) <= 100),
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    occurrence_count INTEGER NOT NULL DEFAULT 1
+      CHECK (occurrence_count >= 1),
+    status TEXT NOT NULL DEFAULT 'open'
+      CHECK (status IN ('open', 'eliminated', 'upgraded')),
+    upgraded_rule_ref TEXT
+      CHECK (upgraded_rule_ref IS NULL OR length(upgraded_rule_ref) <= 500),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS mistakes_status_last_seen
+    ON mistakes(status, last_seen DESC);
+  CREATE INDEX IF NOT EXISTS mistakes_cause_key
+    ON mistakes(cause_key, status);
+`;
+
 interface Migration {
   readonly version: number;
   readonly sql: string;
@@ -702,6 +768,7 @@ const MIGRATIONS: readonly Migration[] = [
   { version: 7, sql: EVAL_SCHEMA },
   { version: 8, sql: PROACTIVE_SCHEMA },
   { version: 9, sql: DISPATCH_SCHEMA },
+  { version: 10, sql: REVIEW_SCHEMA },
 ];
 
 /**
