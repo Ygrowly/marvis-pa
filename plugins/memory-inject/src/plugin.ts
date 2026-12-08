@@ -1,6 +1,8 @@
+import path from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-agent';
 import { MemoryInjector } from './injector.js';
+import { createFileTraceSink } from './trace.js';
 import './events.js';
 
 export const name = 'memory-inject';
@@ -19,9 +21,20 @@ export interface Config {
  */
 export function apply(ctx: Context, config: Config = {}): void {
   const directivesDir = readDirectivesDir(config);
+  // Trace records are plugin-owned sidecar JSONL beside the directives:
+  // `appendPluginRecord` is experimental and brand-checks the session against
+  // the harness's own module instance, which a linked plugin never shares.
+  const trace =
+    directivesDir === undefined
+      ? undefined
+      : createFileTraceSink({
+          dir: path.join(path.dirname(directivesDir), 'inject-traces'),
+          now: () => Date.now(),
+        });
   const injector = new MemoryInjector({
     now: () => Date.now(),
     ...(directivesDir === undefined ? {} : { directivesDir }),
+    ...(trace === undefined ? {} : { trace }),
     logger: { warn: (message) => ctx.logger.warn(message) },
   });
 

@@ -5,13 +5,9 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { MEMORY_INJECT_DIRECTIVE_VERSION } from './directive.js';
-import type { MemoryInjectReplaceTrace } from './events.js';
-import { MEMORY_INJECT_RECORD_TYPE, type MemoryInjectTrace } from './events.js';
-import {
-  type AppendMemoryInjectReplaceTrace,
-  type AppendMemoryInjectTrace,
-  MemoryInjector,
-} from './injector.js';
+import type { MemoryInjectTraceRecord } from './events.js';
+import { MemoryInjector } from './injector.js';
+import type { MemoryInjectTraceSink } from './trace.js';
 
 const NOW = Date.parse('2026-12-03T08:00:00.000Z');
 
@@ -49,8 +45,7 @@ function projectedContextMessage() {
 
 describe('MemoryInjector', () => {
   let dir: string;
-  let appendTrace: Mock<AppendMemoryInjectTrace>;
-  let appendReplaceTrace: Mock<AppendMemoryInjectReplaceTrace>;
+  let trace: Mock<MemoryInjectTraceSink['write']>;
   let agent: Agent;
   let warns: string[];
   let events: Array<{ seq: number; type: string; data: unknown }>;
@@ -63,8 +58,7 @@ describe('MemoryInjector', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), 'marvis-inject-injector-'));
-    appendTrace = vi.fn<AppendMemoryInjectTrace>();
-    appendReplaceTrace = vi.fn<AppendMemoryInjectReplaceTrace>();
+    trace = vi.fn<MemoryInjectTraceSink['write']>();
     warns = [];
     events = [];
     session = {
@@ -91,8 +85,7 @@ describe('MemoryInjector', () => {
       directivesDir: dir,
       now: () => NOW,
       logger: { warn: (message) => warns.push(message) },
-      appendTrace: (current, trace) => appendTrace(current, trace),
-      appendReplaceTrace: (current, trace) => appendReplaceTrace(current, trace),
+      trace: { write: (sessionId, record) => trace(sessionId, record) },
     });
   }
 
@@ -125,16 +118,19 @@ describe('MemoryInjector', () => {
       throw new Error('missing injected memory message');
     }
     expect(decision.messages[1]).toBe(claimed);
-    expect(appendTrace).toHaveBeenCalledWith(agent.session, {
-      turn_id: 'turn-1',
-      message_id: injectedMemory.id,
-      scenario: 'chat',
-      profile: { maxItems: 5, maxTokens: 600 },
-      memory_ids: ['mem_1'],
-      scores: [0.8],
-      tokens: 20,
-      result: 'injected',
-    } satisfies MemoryInjectTrace);
+    expect(trace).toHaveBeenCalledWith('session-1', {
+      kind: 'inject',
+      trace: {
+        turn_id: 'turn-1',
+        message_id: injectedMemory.id,
+        scenario: 'chat',
+        profile: { maxItems: 5, maxTokens: 600 },
+        memory_ids: ['mem_1'],
+        scores: [0.8],
+        tokens: 20,
+        result: 'injected',
+      },
+    } satisfies MemoryInjectTraceRecord);
     expect(existsSync(path.join(dir, 'session-1.json'))).toBe(false);
   });
 
@@ -191,16 +187,19 @@ describe('MemoryInjector', () => {
       surfaceOp: { op: 'replace', startSeq: 5, endSeq: 5 },
       sourceEventSeqs: [5],
     });
-    expect(appendReplaceTrace).toHaveBeenCalledWith(agent.session, {
-      turn_id: 'turn-1',
-      replaced_message_id: 'old-msg',
-      replacement_message_id: message.id,
-      replaced_seq: 5,
-      memory_ids: ['mem_1'],
-      stale_ids: ['mem_1'],
-      result: 'replaced',
-    } satisfies MemoryInjectReplaceTrace);
-    expect(appendTrace).not.toHaveBeenCalled();
+    expect(trace).toHaveBeenCalledWith('session-1', {
+      kind: 'replace',
+      trace: {
+        turn_id: 'turn-1',
+        replaced_message_id: 'old-msg',
+        replacement_message_id: message.id,
+        replaced_seq: 5,
+        memory_ids: ['mem_1'],
+        stale_ids: ['mem_1'],
+        result: 'replaced',
+      },
+    } satisfies MemoryInjectTraceRecord);
+    expect(trace).toHaveBeenCalledTimes(1);
   });
 
   it('skips a replacement whose seq is no longer on the surface', async () => {
@@ -243,7 +242,7 @@ describe('MemoryInjector', () => {
     }));
 
     expect(session.append).not.toHaveBeenCalled();
-    expect(appendReplaceTrace).not.toHaveBeenCalled();
+    expect(trace).not.toHaveBeenCalled();
     expect(warns).toContain('memory-inject: replacement seq not on surface (5)');
   });
 
@@ -288,7 +287,7 @@ describe('MemoryInjector', () => {
     }));
 
     expect(session.append).not.toHaveBeenCalled();
-    expect(appendReplaceTrace).not.toHaveBeenCalled();
+    expect(trace).not.toHaveBeenCalled();
     expect(warns).toContain('memory-inject: replacement target mismatch (5)');
   });
 
@@ -333,12 +332,12 @@ describe('MemoryInjector', () => {
     }));
 
     expect(session.append).toHaveBeenCalledTimes(2);
-    expect(appendReplaceTrace).toHaveBeenCalledTimes(2);
-    expect(appendReplaceTrace.mock.calls.map(([, trace]) => trace.replaced_seq)).toEqual([5, 7]);
-  });
-
-  it('writes the trace as an ignorable plugin record type', () => {
-    expect(MEMORY_INJECT_RECORD_TYPE).toBe('plugin:marvis/memory-inject');
+    expect(trace).toHaveBeenCalledTimes(2);
+    expect(
+      trace.mock.calls.map(([, record]) =>
+        record.kind === 'replace' ? record.trace.replaced_seq : -1,
+      ),
+    ).toEqual([5, 7]);
   });
 
   it('does not inject after the first step', async () => {
@@ -349,7 +348,7 @@ describe('MemoryInjector', () => {
     const decision = await injector().onPreStep(stepPayload(2, undefined, [claimed]), next);
 
     expect(decision).toEqual({ kind: 'enter', messages: [claimed] });
-    expect(appendTrace).not.toHaveBeenCalled();
+    expect(trace).not.toHaveBeenCalled();
     expect(existsSync(path.join(dir, 'session-1.json'))).toBe(true);
   });
 
@@ -376,7 +375,7 @@ describe('MemoryInjector', () => {
     }));
     expect(empty).toEqual({ kind: 'enter', messages: [contextOnly] });
 
-    expect(appendTrace).not.toHaveBeenCalled();
+    expect(trace).not.toHaveBeenCalled();
     expect(existsSync(path.join(dir, 'session-1.json'))).toBe(true);
   });
 
@@ -394,13 +393,13 @@ describe('MemoryInjector', () => {
     }));
 
     expect(decision).toEqual({ kind: 'enter', messages: [claimed] });
-    expect(appendTrace).not.toHaveBeenCalled();
+    expect(trace).not.toHaveBeenCalled();
     expect(existsSync(path.join(dir, 'session-1.json'))).toBe(false);
   });
 
   it('keeps the injection when the trace append fails', async () => {
     writeFileSync(path.join(dir, 'session-1.json'), JSON.stringify(directive()), 'utf8');
-    appendTrace.mockImplementation(() => {
+    trace.mockImplementation(() => {
       throw new Error('log closed');
     });
     const claimed = userMessage();

@@ -3,6 +3,7 @@
 > 状态：已实现（AI 初稿，2026-12-05）；注入相关单测 9 files / 87 tests、全量 54 files / 526 tests 通过；关键路径待主人过手。
 > 背景与取舍见 [`../M2-RETRO.md`](../M2-RETRO.md)「旧注入块的时效性」「dsh 投影机制」。
 > 关键路径：属记忆注入，按 `AGENTS.md` 需主人过手后才能标完成。
+> 2026-12-08 更新：替换 trace 改为插件侧车 JSONL（`kind=replace`），不再写 `plugin:marvis/memory-inject-replace`；替换语义与 `surfaceOp replace` 不变。见 `memory-inject.md` v0.8。
 
 ## 问题
 
@@ -43,7 +44,7 @@
 
 | # | 需求 | 级别 | 验证条件（前置 → 操作 → 期望） | 证据 |
 |---|---|---|---|---|
-| R1 | per-session 注入集合 | must | 从本会话 `plugin:marvis/memory-inject` 记录 + 注入消息 id 重建 id 集合；缺记录时降级不替换 | 单测 |
+| R1 | per-session 注入集合 | must | 从本会话日志里仍在 surface 的 `memory-inject` 消息重建 id 集合；缺记录时降级不替换 | 单测 |
 | R2 | 变更检测 | must | 集合内某 id 变 superseded / archived / updated_at 变化 → 标 stale；无关记忆变化不触发 | 单测 |
 | R3 | 替换内容 | must | gateway 按当前 active + 同 scope + 非 sensitive 重算；失效 id 不进新块；不带旧正文 | 单测 |
 | R4 | 替换事件 | must | 插件 append 核心 `user/message`，`surfaceOp` 指向旧块 seq，`sourceEventSeqs` 引用旧 seq；日志旧事件仍在 | 单测 + dsh spike |
@@ -89,7 +90,7 @@
 | 1 | store 读接口 + gateway stale 计算（纯函数） | R1–R3、R7 | 完成（`memory-inject.ts` `planReplacements`） |
 | 2 | 指令扩展（replacements / stale ids）+ 校验 | R3、R8 | 完成（gateway + 插件两侧解析） |
 | 3 | 插件 append 替换事件（dsh API spike） | R4–R6 | 完成（`injector.ts` `applyReplacements`） |
-| 4 | replay 测试 + 真实会话手工验证 | R5、R2 | 单测完成（`surface.test.ts`）；真实会话手工验证 NOT RUN |
+| 4 | replay 测试 + 真实会话验证 | R5、R2 | 单测完成（`surface.test.ts`）；真实会话替换由 fake-provider E2E 覆盖（2026-12-08 PASS，见 [`2026-12-07-m2-fake-provider-e2e.md`](2026-12-07-m2-fake-provider-e2e.md)） |
 
 ## 风险
 
@@ -109,4 +110,5 @@
 - 类型检查 `tsc -p tsconfig.json` PASS；`biome check .` PASS。
 - replay：`foldSurface` 纯回放 + 真实 `Session.create` / `Session.append` 单测通过（`plugins/memory-inject/src/surface.test.ts`）。
 - `pnpm verify:full`：PASS（typecheck / lint / test / build / smoke）。
-- NOT RUN：真实 gateway + dsh 会话里的端到端替换（需运行中的真实模型会话）；主人过手 review。
+- 真实 gateway + dsh 会话端到端替换：由 fake-provider E2E 覆盖（`pnpm e2e:memory` PASS，2026-12-08）；真实模型 E2E 仍 BLOCKED（provider 月度配额，约 2026-12-15 恢复）。
+- 主人过手 review（关键路径，按 `AGENTS.md` 暂缓）。

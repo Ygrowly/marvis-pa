@@ -1,36 +1,18 @@
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent';
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
-import {
-  appendPluginRecord,
-  type Session,
-  SessionLogOffset,
-  SessionSeq,
-} from '@deepseek-ai/dsh-session';
+import { type Session, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session';
 import { type MemoryInjectDirective, takeMemoryInjectDirective } from './directive.js';
-import {
-  MEMORY_INJECT_RECORD_TYPE,
-  MEMORY_INJECT_REPLACE_RECORD_TYPE,
-  type MemoryInjectReplaceTrace,
-  type MemoryInjectTrace,
-} from './events.js';
+import type { MemoryInjectTraceSink } from './trace.js';
 
 export interface MemoryInjectLogger {
   warn(message: string): void;
 }
 
-/** Writes the durable trace; overridable so tests do not need a live Session. */
-export type AppendMemoryInjectTrace = (session: Session, trace: MemoryInjectTrace) => void;
-export type AppendMemoryInjectReplaceTrace = (
-  session: Session,
-  trace: MemoryInjectReplaceTrace,
-) => void;
-
 export interface MemoryInjectorOptions {
   readonly directivesDir?: string;
   readonly now: () => number;
   readonly logger?: MemoryInjectLogger;
-  readonly appendTrace?: AppendMemoryInjectTrace;
-  readonly appendReplaceTrace?: AppendMemoryInjectReplaceTrace;
+  readonly trace?: MemoryInjectTraceSink;
 }
 
 /** Subset of the `agent/pre-step` payload this plugin reads. */
@@ -91,15 +73,18 @@ export class MemoryInjector {
       source: { kind: 'memory-inject', form: 'notice', summary: 'memory block' },
     });
     try {
-      this.appendTrace(payload.agent.session, {
-        turn_id: directive.turnId,
-        message_id: message.id,
-        scenario: directive.scenario,
-        profile: directive.profile,
-        memory_ids: directive.memoryIds,
-        scores: directive.scores,
-        tokens: directive.tokens,
-        result: directive.result,
+      this.options.trace?.write(payload.agent.session.id, {
+        kind: 'inject',
+        trace: {
+          turn_id: directive.turnId,
+          message_id: message.id,
+          scenario: directive.scenario,
+          profile: directive.profile,
+          memory_ids: directive.memoryIds,
+          scores: directive.scores,
+          tokens: directive.tokens,
+          result: directive.result,
+        },
       });
     } catch (error) {
       // The trace is diagnostics; losing it must not lose the injection.
@@ -148,14 +133,17 @@ export class MemoryInjector {
           sourceEventSeqs: [seq],
         });
         try {
-          this.appendReplaceTrace(session, {
-            turn_id: directive.turnId,
-            replaced_message_id: replacement.messageId,
-            replacement_message_id: event.data.id,
-            replaced_seq: replacement.seq,
-            memory_ids: replacement.memoryIds,
-            stale_ids: replacement.staleIds,
-            result: 'replaced',
+          this.options.trace?.write(session.id, {
+            kind: 'replace',
+            trace: {
+              turn_id: directive.turnId,
+              replaced_message_id: replacement.messageId,
+              replacement_message_id: event.data.id,
+              replaced_seq: replacement.seq,
+              memory_ids: replacement.memoryIds,
+              stale_ids: replacement.staleIds,
+              result: 'replaced',
+            },
           });
         } catch (error) {
           this.options.logger?.warn(
@@ -167,22 +155,6 @@ export class MemoryInjector {
         this.options.logger?.warn(`memory-inject: replacement failed (${errorMessage(error)})`);
       }
     }
-  }
-
-  private appendTrace(session: Session, trace: MemoryInjectTrace): void {
-    if (this.options.appendTrace !== undefined) {
-      this.options.appendTrace(session, trace);
-      return;
-    }
-    appendPluginRecord(session, MEMORY_INJECT_RECORD_TYPE, trace);
-  }
-
-  private appendReplaceTrace(session: Session, trace: MemoryInjectReplaceTrace): void {
-    if (this.options.appendReplaceTrace !== undefined) {
-      this.options.appendReplaceTrace(session, trace);
-      return;
-    }
-    appendPluginRecord(session, MEMORY_INJECT_REPLACE_RECORD_TYPE, trace);
   }
 }
 

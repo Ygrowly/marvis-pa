@@ -1,12 +1,5 @@
 import type { ContextFormed } from '@deepseek-ai/dsh-llm';
-import type {} from '@deepseek-ai/dsh-session/types';
 import type { InjectResultStatus, MemoryInjectProfile } from './directive.js';
-
-/** Plugin record type; must follow the `plugin:` grammar in dsh-session. */
-export const MEMORY_INJECT_RECORD_TYPE = 'plugin:marvis/memory-inject';
-
-/** Durable trace of an old-block rewrite; never the memory text. */
-export const MEMORY_INJECT_REPLACE_RECORD_TYPE = 'plugin:marvis/memory-inject-replace';
 
 /** The durable trace of what one turn actually injected; never the memory text. */
 export interface MemoryInjectTrace {
@@ -32,17 +25,30 @@ export interface MemoryInjectReplaceTrace {
 }
 
 /**
- * The trace is a plugin record, not a session event: `Session.append` would
- * write an unknown non-ignorable type, and the persistence validator refuses
- * the whole log on resume. Plugin records are marked `ignorable`, carried
- * across fork/resume, and never enter the model surface.
+ * The trace lives in a plugin-owned sidecar JSONL, not in the session log.
+ *
+ * dsh marks `appendPluginRecord` experimental: only packages under its own
+ * experimental tree may call it, and its brand check requires the exact
+ * `Session` module instance that created the session. The harness and a
+ * linked plugin resolve different `@deepseek-ai/dsh-session` copies (the
+ * profile installs its own tree), so the call throws `Receiver must be an
+ * instance of class Session` on real sessions. `Session.append` cannot
+ * replace it either: an unknown non-ignorable type makes the persistence
+ * validator reject the whole log on resume. A sidecar keeps the audit data
+ * without touching the session format or the model surface; it loses
+ * fork/resume carry-over, which diagnostics do not need.
  */
-declare module '@deepseek-ai/dsh-session/types' {
-  interface PluginRecordMap {
-    'plugin:marvis/memory-inject': MemoryInjectTrace;
-    'plugin:marvis/memory-inject-replace': MemoryInjectReplaceTrace;
-  }
+export interface MemoryInjectTraceEntry {
+  readonly kind: 'inject';
+  readonly trace: MemoryInjectTrace;
 }
+
+export interface MemoryInjectReplaceTraceEntry {
+  readonly kind: 'replace';
+  readonly trace: MemoryInjectReplaceTrace;
+}
+
+export type MemoryInjectTraceRecord = MemoryInjectTraceEntry | MemoryInjectReplaceTraceEntry;
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {

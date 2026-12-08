@@ -12,7 +12,8 @@
     "gateway": "pnpm --filter @marvis/gateway dev",
     "web": "pnpm --filter @marvis/web dev",
     "cli": "pnpm --filter @marvis/cli dev",
-    "build": "pnpm --filter @marvis/budget-guard --filter @marvis/marvis-tools --filter @marvis/memory-inject build && pnpm --filter @marvis/web build",
+    "build": "pnpm build:plugins && pnpm --filter @marvis/web build",
+    "build:plugins": "pnpm --filter @marvis/budget-guard --filter @marvis/marvis-tools --filter @marvis/memory-inject build",
     "auth:hash": "pnpm --filter @marvis/gateway auth:hash",
     "typecheck": "tsc -p tsconfig.json && pnpm --filter @marvis/web typecheck",
     "test": "vitest run",
@@ -21,6 +22,7 @@
     "verify:fast": "tsx scripts/verify.ts --fast",
     "verify:full": "tsx scripts/verify.ts --full",
     "smoke": "tsx scripts/smoke.ts",
+    "e2e:memory": "pnpm build:plugins && tsx scripts/e2e-memory.ts",
     "restore": "tsx scripts/restore.ts"
   },
   "devDependencies": {
