@@ -91,9 +91,52 @@ describe('run', () => {
     await expect(run(['--url'], { ...io, env })).resolves.toBe(2);
     await expect(run(['sessions', '--limit', '0'], { ...io, env })).resolves.toBe(2);
     await expect(run(['history'], { ...io, env })).resolves.toBe(2);
+    await expect(run(['inbox', '--limit', '0'], { ...io, env })).resolves.toBe(2);
+    await expect(
+      run(['inbox', 'resume', '--until', '2026-12-10T00:00:00.000Z'], { ...io, env }),
+    ).resolves.toBe(2);
     await expect(run(['nope'], { ...io, env })).resolves.toBe(2);
     await expect(run(['chat', '--', '--help'], { ...io, env })).resolves.toBe(2);
     expect(err.join('\n')).toContain('unknown command: nope');
+  });
+
+  it('dispatches inbox through the gateway', async () => {
+    const { io, out } = collect();
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { id?: string; method: string };
+      expect(body.method).toBe('proactive.inbox');
+      return json({
+        jsonrpc: '2.0',
+        id: body.id ?? 'id',
+        result: { messages: [], pending_confirmation: 0, pending: [], paused_categories: [] },
+      });
+    };
+    await expect(
+      run(['inbox'], { ...io, env: { MARVIS_CONFIG: tempConfig() }, fetchImpl }),
+    ).resolves.toBe(0);
+    expect(out).toContain('inbox empty');
+  });
+
+  it('dispatches task pool commands through the gateway', async () => {
+    const { io, out } = collect();
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { id?: string; method: string };
+      expect(body.method).toBe('dispatch.item_list');
+      return json({ jsonrpc: '2.0', id: body.id ?? 'id', result: { items: [] } });
+    };
+    await expect(
+      run(['dispatch', 'item-list'], { ...io, env: { MARVIS_CONFIG: tempConfig() }, fetchImpl }),
+    ).resolves.toBe(0);
+    expect(out).toContain('no dispatch items');
+  });
+
+  it('returns dispatch usage errors before touching the gateway', async () => {
+    const env = { MARVIS_CONFIG: tempConfig() };
+    const { io } = collect();
+    await expect(run(['dispatch', 'plan-close', 'plan-1'], { ...io, env })).resolves.toBe(2);
+    await expect(run(['dispatch', 'item-list', '--status', 'nope'], { ...io, env })).resolves.toBe(
+      2,
+    );
   });
 
   it('logs in to a local gateway without a token', async () => {

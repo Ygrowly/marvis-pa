@@ -12,10 +12,10 @@
 | memory-extract | 已对齐 | [modules/memory-extract.md](modules/memory-extract.md) |
 | memory-inject | 已对齐 | [modules/memory-inject.md](modules/memory-inject.md) |
 | coach-goals | 已对齐 | [modules/coach-goals.md](modules/coach-goals.md) |
-| coach-dispatch | 已对齐 | [modules/coach-dispatch.md](modules/coach-dispatch.md) |
+| coach-dispatch | 已实现（M3-1 确定性核心，待过手） | [modules/coach-dispatch.md](modules/coach-dispatch.md) |
 | coach-review | 已对齐 | [modules/coach-review.md](modules/coach-review.md) |
 | coach-diagnose | 已对齐 | [modules/coach-diagnose.md](modules/coach-diagnose.md) |
-| proactive-scheduler / timing | 已对齐 | [modules/proactive.md](modules/proactive.md) |
+| proactive-scheduler / timing | 已实现（M3-0 核心，待过手） | [modules/proactive.md](modules/proactive.md) |
 | eval-harness / traces | 已对齐 | [modules/eval.md](modules/eval.md) |
 | budget-guard | 已对齐（M0） | [modules/budget-guard.md](modules/budget-guard.md) |
 | tools | 已对齐（M0） | [modules/tools.md](modules/tools.md) |

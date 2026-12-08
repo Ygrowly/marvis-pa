@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
  * The module docs remain the specification for each table; this file only
  * sequences their DDL so session and memory share a single writer connection.
  */
-export const GATEWAY_SCHEMA_VERSION = 7;
+export const GATEWAY_SCHEMA_VERSION = 9;
 
 const SESSION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS gateway_sessions (
@@ -552,6 +552,142 @@ const EVAL_SCHEMA = `
     ON badcases(status, severity, created_at DESC);
 `;
 
+const PROACTIVE_SCHEMA = `
+  -- v8: proactive scheduler owns delivery authorizations and the push log.
+  -- dedupe_key is unique because v1 is a single-user inbox: one row per
+  -- occurrence, whichever adapter (cli / web) reads it.
+  CREATE TABLE IF NOT EXISTS push_authorizations (
+    id TEXT PRIMARY KEY,
+    channel TEXT NOT NULL
+      CHECK (channel IN ('cli', 'web', 'feishu', 'wechat', 'mobile')),
+    category TEXT NOT NULL
+      CHECK (category IN (
+        'morning_plan', 'evening_review', 'weekly_review', 'issue_followup', 'mastery_due'
+      )),
+    window_start TEXT
+      CHECK (window_start IS NULL OR window_start GLOB '[0-2][0-9]:[0-5][0-9]'),
+    window_end TEXT
+      CHECK (window_end IS NULL OR window_end GLOB '[0-2][0-9]:[0-5][0-9]'),
+    days_of_week TEXT,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'paused', 'revoked')),
+    paused_until TEXT,
+    granted_at TEXT NOT NULL,
+    expires_at TEXT,
+    note TEXT
+      CHECK (note IS NULL OR length(note) <= 500),
+    UNIQUE (channel, category)
+  );
+
+  CREATE TABLE IF NOT EXISTS push_log (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL
+      CHECK (category IN (
+        'morning_plan', 'evening_review', 'weekly_review', 'issue_followup', 'mastery_due'
+      )),
+    trigger_id TEXT,
+    content_ref TEXT,
+    summary TEXT
+      CHECK (summary IS NULL OR length(summary) <= 500),
+    dedupe_key TEXT NOT NULL UNIQUE,
+    batch_id TEXT,
+    channel TEXT NOT NULL
+      CHECK (channel IN ('cli', 'web', 'feishu', 'wechat', 'mobile')),
+    priority TEXT NOT NULL DEFAULT 'normal'
+      CHECK (priority IN ('high', 'normal', 'low')),
+    sensitivity TEXT NOT NULL DEFAULT 'normal'
+      CHECK (sensitivity IN ('normal', 'sensitive')),
+    confirmed_at TEXT,
+    scheduled_at TEXT NOT NULL,
+    queued_at TEXT,
+    delivered_at TEXT,
+    read_at TEXT,
+    answered_at TEXT,
+    stale_after TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued'
+      CHECK (status IN ('queued', 'delivered', 'read', 'answered', 'skipped', 'failed')),
+    skip_reason TEXT
+      CHECK (skip_reason IS NULL OR skip_reason IN (
+        'stale', 'paused', 'deduped', 'no_content', 'channel_unavailable', 'frequency'
+      )),
+    feedback_type TEXT
+      CHECK (feedback_type IS NULL OR feedback_type IN (
+        'too_early', 'too_late', 'too_frequent', 'irrelevant', 'good'
+      )),
+    feedback_note TEXT
+      CHECK (feedback_note IS NULL OR length(feedback_note) <= 500),
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS push_log_status_scheduled
+    ON push_log(status, scheduled_at);
+  -- dedupe_key TEXT UNIQUE already creates an index; no separate one needed.
+  CREATE INDEX IF NOT EXISTS push_log_open_inbox
+    ON push_log(channel, status, scheduled_at DESC);
+  CREATE INDEX IF NOT EXISTS push_log_feedback
+    ON push_log(feedback_type, created_at DESC);
+`;
+
+const DISPATCH_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS dispatch_plans (
+    id TEXT PRIMARY KEY,
+    plan_date TEXT NOT NULL UNIQUE,
+    main_obstacle_id TEXT,
+    capacity TEXT NOT NULL DEFAULT 'normal'
+      CHECK (capacity IN ('low', 'normal', 'high')),
+    capacity_minutes INTEGER
+      CHECK (capacity_minutes IS NULL OR capacity_minutes > 0),
+    status TEXT NOT NULL DEFAULT 'draft'
+      CHECK (status IN ('draft', 'confirmed', 'closed')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    closed_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS dispatch_items (
+    id TEXT PRIMARY KEY,
+    plan_id TEXT,
+    description TEXT NOT NULL
+      CHECK (length(description) BETWEEN 1 AND 500),
+    category TEXT NOT NULL
+      CHECK (category IN ('work', 'life', 'project', 'learning', 'other')),
+    goal_id TEXT,
+    strategy_id TEXT,
+    breakpoint_id TEXT,
+    issue_id TEXT,
+    is_most_important INTEGER NOT NULL DEFAULT 0
+      CHECK (is_most_important IN (0, 1)),
+    most_important_reason TEXT,
+    estimated_minutes INTEGER
+      CHECK (estimated_minutes IS NULL OR estimated_minutes > 0),
+    prewritten_obstacle TEXT,
+    status TEXT NOT NULL DEFAULT 'pool'
+      CHECK (status IN ('pool', 'pending', 'done', 'partial', 'missed', 'dropped')),
+    actual_minutes INTEGER
+      CHECK (actual_minutes IS NULL OR actual_minutes >= 0),
+    obstacle_hit TEXT
+      CHECK (obstacle_hit IS NULL OR obstacle_hit IN ('yes', 'partial', 'no')),
+    carryover_count INTEGER NOT NULL DEFAULT 0
+      CHECK (carryover_count >= 0),
+    carryover_of TEXT,
+    source TEXT,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+      (plan_id IS NULL AND status IN ('pool', 'dropped'))
+      OR (plan_id IS NOT NULL AND status IN ('pending', 'done', 'partial', 'missed'))
+    )
+  );
+
+  CREATE INDEX IF NOT EXISTS dispatch_items_plan
+    ON dispatch_items(plan_id, status);
+  CREATE INDEX IF NOT EXISTS dispatch_items_pool
+    ON dispatch_items(status, created_at);
+  CREATE INDEX IF NOT EXISTS dispatch_plans_status_date
+    ON dispatch_plans(status, plan_date);
+`;
+
 interface Migration {
   readonly version: number;
   readonly sql: string;
@@ -564,6 +700,8 @@ const MIGRATIONS: readonly Migration[] = [
   { version: 5, sql: MASTERY_SCHEMA },
   { version: 6, sql: COACH_GOALS_SCHEMA },
   { version: 7, sql: EVAL_SCHEMA },
+  { version: 8, sql: PROACTIVE_SCHEMA },
+  { version: 9, sql: DISPATCH_SCHEMA },
 ];
 
 /**

@@ -2,6 +2,8 @@ import { isRecord, RPC_ERROR_CODES } from '@marvis/shared';
 import { BudgetExtraError, type ExtraBudget } from './budget.js';
 import { handleCoachRpc } from './coach-goals-rpc.js';
 import type { SqliteCoachGoalsRepository } from './coach-goals-store.js';
+import { handleDispatchRpc } from './dispatch-rpc.js';
+import type { SqliteDispatchRepository } from './dispatch-store.js';
 import { handleEvalRpc } from './eval-rpc.js';
 import type { SqliteEvalRepository } from './eval-store.js';
 import { isSafeClientMsgId, isSafeSessionId } from './ids.js';
@@ -11,6 +13,8 @@ import type { SqliteMasteryRepository } from './mastery-store.js';
 import type { MemoryExtractRunner } from './memory-extract-service.js';
 import { handleMemoryRpc } from './memory-rpc.js';
 import type { SqliteMemoryRepository } from './memory-store.js';
+import { handleProactiveRpc } from './proactive-rpc.js';
+import type { SqliteProactiveRepository } from './proactive-store.js';
 import {
   DEFAULT_HISTORY_LIMIT,
   MAX_HISTORY_LIMIT,
@@ -69,6 +73,8 @@ export interface RpcDependencies {
   readonly masteryCheck?: MasteryCheckRunner;
   readonly coach?: SqliteCoachGoalsRepository;
   readonly eval?: SqliteEvalRepository;
+  readonly proactive?: SqliteProactiveRepository;
+  readonly dispatch?: SqliteDispatchRepository;
 }
 
 /**
@@ -172,6 +178,32 @@ export async function handleRpc(
     case 'eval.ab':
     case 'eval.seed':
       return handleEvalRpc(body.method, id, body.params, dependencies.eval);
+    case 'proactive.list':
+    case 'proactive.authorize':
+    case 'proactive.revoke':
+    case 'proactive.pause':
+    case 'proactive.resume':
+    case 'proactive.inbox':
+    case 'proactive.read':
+    case 'proactive.answer':
+    case 'proactive.confirm':
+    case 'proactive.badcase':
+    case 'proactive.stats':
+    case 'proactive.channels':
+      return handleProactiveRpc(body.method, id, body.params, dependencies.proactive);
+    case 'dispatch.item_add':
+    case 'dispatch.item_list':
+    case 'dispatch.item_update':
+    case 'dispatch.item_drop':
+    case 'dispatch.item_carryover':
+    case 'dispatch.plan_generate':
+    case 'dispatch.plan_get':
+    case 'dispatch.plan_update':
+    case 'dispatch.plan_confirm':
+    case 'dispatch.plan_close':
+    case 'dispatch.plan_overdue':
+    case 'dispatch.stats':
+      return handleDispatchRpc(body.method, id, body.params, dependencies.dispatch);
     default:
       return failure(id, RPC_ERROR_CODES.methodNotFound, 'Method not found');
   }

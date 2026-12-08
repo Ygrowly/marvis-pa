@@ -59,6 +59,10 @@ describe('openGatewayDatabase', () => {
         'memory_rejections',
         'memory_audit',
         'memory_extract_runs',
+        'push_authorizations',
+        'push_log',
+        'dispatch_plans',
+        'dispatch_items',
       ]),
     );
     db.close();
@@ -169,7 +173,7 @@ describe('openGatewayDatabase', () => {
     db = openGatewayDatabase(file);
     expect(
       Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
-    ).toBe(7);
+    ).toBe(GATEWAY_SCHEMA_VERSION);
     expect(tableNames(db)).toEqual(
       expect.arrayContaining([
         'mastery_profiles',
@@ -207,7 +211,7 @@ describe('openGatewayDatabase', () => {
     db = openGatewayDatabase(file);
     expect(
       Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
-    ).toBe(7);
+    ).toBe(GATEWAY_SCHEMA_VERSION);
     expect(tableNames(db)).toEqual(expect.arrayContaining(['goals', 'obstacles', 'strategies']));
     expect(db.prepare("SELECT requests FROM usage_daily WHERE day = '2026-12-05'").get()).toEqual({
       requests: 1,
@@ -229,8 +233,121 @@ describe('openGatewayDatabase', () => {
     db = openGatewayDatabase(file);
     expect(
       Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
-    ).toBe(7);
+    ).toBe(GATEWAY_SCHEMA_VERSION);
     expect(tableNames(db)).toEqual(expect.arrayContaining(['eval_sets', 'eval_runs', 'badcases']));
+    db.close();
+  });
+
+  it('adds the proactive tables when upgrading from version 7', () => {
+    const file = tempDatabasePath();
+    let db = openGatewayDatabase(file);
+    db.exec(`
+      DROP TABLE push_log;
+      DROP TABLE push_authorizations;
+      PRAGMA user_version = 7;
+    `);
+    db.close();
+
+    db = openGatewayDatabase(file);
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(GATEWAY_SCHEMA_VERSION);
+    expect(tableNames(db)).toEqual(expect.arrayContaining(['push_authorizations', 'push_log']));
+
+    const insertAuth = db.prepare(`
+      INSERT INTO push_authorizations (id, channel, category, granted_at)
+      VALUES (?, ?, ?, ?)
+    `);
+    expect(() => insertAuth.run('auth-1', 'cli', 'morning_plan', '2026-12-08')).not.toThrow();
+    // One authorization per (channel, category).
+    expect(() => insertAuth.run('auth-2', 'cli', 'morning_plan', '2026-12-08')).toThrow();
+    expect(() => insertAuth.run('auth-3', 'feishu', 'morning_plan', '2026-12-08')).not.toThrow();
+
+    const insertPush = db.prepare(`
+      INSERT INTO push_log
+        (id, category, dedupe_key, channel, scheduled_at, stale_after, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    expect(() =>
+      insertPush.run(
+        'push-1',
+        'morning_plan',
+        'k1',
+        'web',
+        '2026-12-08',
+        '2026-12-09',
+        '2026-12-08',
+      ),
+    ).not.toThrow();
+    // dedupe_key is globally unique: one row per message.
+    expect(() =>
+      insertPush.run(
+        'push-2',
+        'morning_plan',
+        'k1',
+        'cli',
+        '2026-12-08',
+        '2026-12-09',
+        '2026-12-08',
+      ),
+    ).toThrow();
+    db.close();
+  });
+
+  it('adds the dispatch tables when upgrading from version 8', () => {
+    const file = tempDatabasePath();
+    let db = openGatewayDatabase(file);
+    db.prepare(
+      `INSERT INTO push_authorizations (id, channel, category, granted_at)
+       VALUES ('auth-v8', 'cli', 'morning_plan', '2026-12-08')`,
+    ).run();
+    db.exec(`
+      DROP TABLE dispatch_items;
+      DROP TABLE dispatch_plans;
+      PRAGMA user_version = 8;
+    `);
+    db.close();
+
+    db = openGatewayDatabase(file);
+    expect(
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
+    ).toBe(GATEWAY_SCHEMA_VERSION);
+    expect(tableNames(db)).toEqual(expect.arrayContaining(['dispatch_plans', 'dispatch_items']));
+    // Data written under v8 survives the v9 migration.
+    expect(db.prepare("SELECT id FROM push_authorizations WHERE id = 'auth-v8'").get()).toEqual({
+      id: 'auth-v8',
+    });
+
+    const insertPlan = db.prepare(`
+      INSERT INTO dispatch_plans (id, plan_date, capacity, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    expect(() => insertPlan.run('plan-1', '2026-12-08', 'normal', 'draft', 't', 't')).not.toThrow();
+    // One plan per local day.
+    expect(() => insertPlan.run('plan-2', '2026-12-08', 'normal', 'draft', 't', 't')).toThrow();
+    // Capacity is an enum.
+    expect(() => insertPlan.run('plan-3', '2026-12-09', 'huge', 'draft', 't', 't')).toThrow();
+
+    const insertItem = db.prepare(`
+      INSERT INTO dispatch_items
+        (id, plan_id, description, category, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    expect(() =>
+      insertItem.run('item-1', null, 'Write report', 'work', 'pool', 't', 't'),
+    ).not.toThrow();
+    // Pool rows cannot carry a plan; plan rows cannot sit in the pool.
+    expect(() =>
+      insertItem.run('item-2', 'plan-1', 'Write report', 'work', 'pool', 't', 't'),
+    ).toThrow();
+    expect(() =>
+      insertItem.run('item-3', null, 'Write report', 'work', 'pending', 't', 't'),
+    ).toThrow();
+    expect(() =>
+      insertItem.run('item-4', 'plan-1', 'Write report', 'work', 'pending', 't', 't'),
+    ).not.toThrow();
+    // Category is an enum.
+    expect(() => insertItem.run('item-5', null, 'x', 'chore', 'pool', 't', 't')).toThrow();
     db.close();
   });
 });

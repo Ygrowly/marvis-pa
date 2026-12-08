@@ -16,6 +16,12 @@ export const RPC_ERROR_CODES = {
   coachNotFound: 4034,
   evalUnavailable: 4040,
   evalNotFound: 4044,
+  proactiveUnavailable: 4050,
+  proactiveNotFound: 4054,
+  proactiveState: 4058,
+  dispatchUnavailable: 4060,
+  dispatchNotFound: 4064,
+  dispatchState: 4068,
   sessionBusy: 4090,
   clientMsgInUse: 4091,
   memoryState: 4092,
@@ -42,6 +48,12 @@ export type RpcErrorKind =
   | 'coach_not_found'
   | 'eval_unavailable'
   | 'eval_not_found'
+  | 'proactive_unavailable'
+  | 'proactive_not_found'
+  | 'proactive_state'
+  | 'dispatch_unavailable'
+  | 'dispatch_not_found'
+  | 'dispatch_state'
   | 'session_busy'
   | 'client_msg_id_in_use'
   | 'memory_state'
@@ -194,6 +206,18 @@ export function rpcErrorKind(code: number): RpcErrorKind {
       return 'eval_unavailable';
     case RPC_ERROR_CODES.evalNotFound:
       return 'eval_not_found';
+    case RPC_ERROR_CODES.proactiveUnavailable:
+      return 'proactive_unavailable';
+    case RPC_ERROR_CODES.proactiveNotFound:
+      return 'proactive_not_found';
+    case RPC_ERROR_CODES.proactiveState:
+      return 'proactive_state';
+    case RPC_ERROR_CODES.dispatchUnavailable:
+      return 'dispatch_unavailable';
+    case RPC_ERROR_CODES.dispatchNotFound:
+      return 'dispatch_not_found';
+    case RPC_ERROR_CODES.dispatchState:
+      return 'dispatch_state';
     case RPC_ERROR_CODES.sessionBusy:
       return 'session_busy';
     case RPC_ERROR_CODES.clientMsgInUse:
